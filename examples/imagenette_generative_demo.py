@@ -40,9 +40,30 @@ Usage:
     python examples/imagenette_generative_demo.py --smoke
 
     # Full Colab GPU comparison across ePC, sPC, and backprop:
-    python examples/imagenette_generative_demo.py --num_epochs 20 --eval_every 5
-    python examples/imagenette_generative_demo.py --n_trials 3 --num_epochs 20
-    python examples/imagenette_generative_demo.py --solvers epc,backprop --track_regime 50
+    python examples/imagenette_generative_demo.py --num_epochs 20 --eval_every 5 --track_regime 100
+    python examples/imagenette_generative_demo.py --n_trials 3 --num_epochs 20 --eval_every 5
+    python examples/imagenette_generative_demo.py --solvers epc --epc_eta 3e-5 --num_epochs 20 --eval_every 5 --track_regime 100
+
+
+Results (Colab T4 GPU, CUDA 12, JAX 0.11.1, image_size=64, upsample=bilinear, 20 epochs, seed=42)
+--------------------------------------------------------------------------------------------------
+Comparison across solvers (1,006,083 parameters, 19 nodes):
+
+    solver    epc_eta  infer_steps  Ep 5 PSNR  Ep 10 PSNR  Ep 15 PSNR  Ep 20 PSNR  Ep 20 MSE  time
+    epc       3e-5     5            13.96 dB   14.68 dB    15.02 dB    15.22 dB    0.03010    500.9s
+    epc       3e-4     5            12.81 dB   13.74 dB    12.95 dB     9.37 dB    0.11549    510.5s  (unstable)
+    spc       0.1      20           12.38 dB   12.73 dB    11.69 dB    11.68 dB    0.06785   1220.2s
+    backprop  —        —            15.29 dB   15.85 dB    16.15 dB    16.32 dB    0.02332    179.8s
+
+RegimeProbe findings:
+- At epc_eta=3e-4 (the ResNet-18 CIFAR-10 default), init is stable (lambda_max=153.5,
+  eta*lambda_max=0.046), but lambda_max jumps to 10,451 by epoch 2 (eta*lambda_max=3.14 > 2,
+  output-gradient reversal flagged) and reaches 65,786 by epoch 19, collapsing reconstructions.
+- Under the backprop control, lambda_max grows smoothly from 271 to 7,253 (10x smaller),
+  confirming the 65,786 spike is driven by ePC's unstable relaxation.
+- Setting epc_eta=3e-5 (the demo default) keeps eta*lambda_max < 2 through all 20 epochs
+  (lambda_max climbs 155.9 -> 29,920; reversal and instability never flagged), recovering
+  monotonic convergence to 15.22 dB PSNR (backprop-like regime at init: f_bar=0.00).
 """
 
 from __future__ import annotations
@@ -129,7 +150,7 @@ def parse_args():
     )
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=1e-4)
-    parser.add_argument("--epc_eta", type=float, default=3e-4)
+    parser.add_argument("--epc_eta", type=float, default=3e-5)
     parser.add_argument("--epc_steps", type=int, default=5)
     parser.add_argument("--spc_eta", type=float, default=0.1)
     parser.add_argument("--spc_steps", type=int, default=20)
