@@ -349,6 +349,41 @@ avgpool = AvgPool(shape=(256,), name="avgpool", global_pool=True)
 
 ---
 
+## Upsample
+
+`fabricpc.nodes.Upsample`
+
+Weightless spatial upsampling node (1D, 2D, 3D): `z_mu = activation(resize(x))`, where `x` is the sum of incoming `(batch, spatial..., C)` feature maps. Supports `"nearest"` and `"bilinear"` interpolation.
+
+```python
+from fabricpc.nodes import Upsample
+
+up1 = Upsample(
+    shape=(16, 16, 64),
+    name="up1",
+    scale_factor=(2, 2),
+    method="bilinear",
+)
+```
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `shape` | `Tuple[int, ...]` | required | Output shape excluding batch: `(spatial..., C)` |
+| `name` | `str` | required | Node name |
+| `scale_factor` | `Tuple[int, ...]` | `None` | Optional positive integer multiplier per spatial axis; validates `in_spatial * scale_factor == out_spatial` |
+| `method` | `str` | `"nearest"` | Interpolation method: `"nearest"` or `"bilinear"` |
+| `activation` | `ActivationBase` | `IdentityActivation()` | Activation function |
+| `energy` | `EnergyFunctional` | `GaussianEnergy()` | Energy functional |
+| `latent_init` | `InitializerBase` | `NormalInitializer()` | Latent state initializer |
+
+**Slots:** `"in"` (multi-input)
+
+**muPC variance factor:** `1.0` — nearest-neighbor replicates elements directly (exact `v = 1.0`), and bilinear interpolation preserves variance on spatially correlated convolutional feature maps.
+
+---
+
 ## TransformerBlock
 
 `fabricpc.nodes.TransformerBlock`

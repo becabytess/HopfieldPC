@@ -10,6 +10,7 @@ All data loaders are in `fabricpc.utils.data`.
 | `FashionMnistLoader` | Fashion-MNIST | 28x28x1 | 10 | `tfds` |
 | `Cifar10Loader` | CIFAR-10 | 32x32x3 | 10 | `tfds` |
 | `Cifar100Loader` | CIFAR-100 | 32x32x3 | 100 | `tfds` |
+| `ImageNetteLoader` | ImageNette | `image_size`x`image_size`x3 | 10 | `tfds` |
 | `CharDataLoader` | TinyShakespeare | — | vocab_size | `tfds` |
 | `BpeDataLoader` | TinyShakespeare (BPE) | — | 11711 (default) | `tfds` (includes `tokenizers`) |
 | `FewShotLoader` | Any TFDS dataset | varies | varies | `tfds` |
@@ -64,6 +65,36 @@ loader = Cifar10Loader(
 ## Cifar100Loader
 
 Same interface as `Cifar10Loader` with 100 classes. Default normalization: `mean=(0.5071, 0.4867, 0.4408)`, `std=(0.2675, 0.2565, 0.2761)`.
+
+## ImageNetteLoader
+
+ImageNette (10 ImageNet classes) resized on the fly to `(image_size, image_size, 3)`. Supports both `"classification"` (`(images, one_hot_labels)`) and `"generative"` (`(images, images)`). Passing `split="test"` maps to TFDS's `"validation"` split.
+
+```python
+from fabricpc.utils.data import ImageNetteLoader
+
+loader = ImageNetteLoader(
+    split="train",
+    batch_size=64,
+    image_size=64,
+    task="generative",
+    shuffle=True,
+    seed=42,
+)
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `split` | `str` | required | `"train"`, `"validation"`, `"test"`, or TFDS slice syntax |
+| `batch_size` | `int` | required | Number of samples per batch |
+| `image_size` | `int` | `64` | Square target spatial size `(image_size, image_size)` |
+| `task` | `str` | `"classification"` | `"classification"` (`(images, labels)`) or `"generative"` (`(images, images)`) |
+| `shuffle` | `bool` | `True` | Shuffle samples each epoch |
+| `seed` | `int` | `None` | Random seed for reproducible shuffling |
+| `tensor_format` | `str` | `"NHWC"` | `"NHWC"` or `"flat"` |
+| `normalize_mean` | `float` or tuple | `0.0` | Mean subtracted after scaling pixels to `[0, 1]` |
+| `normalize_std` | `float` or tuple | `1.0` | Std divisor after subtracting `normalize_mean` |
+| `variant` | `str` | `"160px-v2"` | TFDS ImageNette variant (`"160px-v2"`, `"320px-v2"`, `"full-size-v2"`) |
 
 ## CharDataLoader
 
