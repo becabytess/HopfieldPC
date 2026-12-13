@@ -31,9 +31,9 @@ Experimental protocol:
    ``--eval_every`` epochs.
 3. Supports ``--n_trials N`` paired multi-seed runs (reporting mean +/- SE and
    paired t-tests against ``backprop`` when available).
-4. Fits per-class Gaussian statistics in the learned bottleneck on the training
-   split and samples novel class-conditional images through the decoder, saving
-   reconstruction comparison grids and generated grids as PNG files.
+4. Encodes held-out validation pairs into the learned bottleneck and linearly
+   interpolates between them through the decoder, saving reconstruction
+   comparison grids and latent-interpolation grids as PNG files.
 
 Usage:
     # Fast CPU smoke test (tiny slice, 1 epoch):
@@ -160,7 +160,11 @@ def parse_args():
         default=0,
         help="Run RegimeProbe every N updates when > 0 (ePC/backprop)",
     )
-    parser.add_argument("--sample_temp", type=float, default=0.7)
+    parser.add_argument(
+        "--merge",
+        action="store_true",
+        help="Merge solver results into existing summary.json / reconstructions in --output_dir",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train_split", type=str, default="train")
     parser.add_argument("--val_split", type=str, default="validation")
@@ -470,71 +474,46 @@ def reconstruct_batch(
     return np.clip(0.5 * pred + 0.5, 0.0, 1.0)
 
 
-def generate_class_samples(
+def interpolate_latents(
     trained_params: GraphParams,
     image_size: int,
     latent_dim: int,
     upsample_method: str,
     inference,
-    train_cls_loader: ImageNetteLoader,
-    samples_per_class: int,
-    sample_temp: float,
-    rng_key: jax.Array,
-) -> Tuple[np.ndarray, Tuple[str, ...]]:
-    """Encode training images to fit per-class latent Gaussians, then decode samples."""
+    images: np.ndarray,
+    n_steps: int = 8,
+    rng_key: jax.Array = None,
+) -> np.ndarray:
+    """Encode pairs of validation images and linearly interpolate through the decoder."""
+    if rng_key is None:
+        rng_key = jax.random.PRNGKey(0)
     enc_struct = build_encoder_graph(image_size, latent_dim, inference)
     dec_struct = build_decoder_graph(image_size, latent_dim, upsample_method, inference)
     enc_params = slice_params(trained_params, enc_struct)
     dec_params = slice_params(trained_params, dec_struct)
 
-    @jax.jit
-    def encode_batch(images, key):
-        clamps = build_clamps({"x": images}, enc_struct, clamp_target=False)
-        state = initialize_graph_state(
-            enc_struct, images.shape[0], key, clamps=clamps, params=enc_params
-        )
-        return state.nodes["bottleneck"].z_mu
+    n_pairs = images.shape[0] // 2
+    pair_imgs = jnp.asarray(images[: n_pairs * 2])
 
-    @jax.jit
-    def decode_batch(latents, key):
-        clamps = build_clamps({"x": latents}, dec_struct, clamp_target=False)
-        state = initialize_graph_state(
-            dec_struct, latents.shape[0], key, clamps=clamps, params=dec_params
-        )
-        return state.nodes["output_img"].z_mu
-
-    latents_all = []
-    labels_all = []
-    enc_key, dec_key = jax.random.split(rng_key)
-    for idx, (imgs, one_hot_lbls) in enumerate(train_cls_loader):
-        z = encode_batch(jnp.asarray(imgs), jax.random.fold_in(enc_key, idx))
-        latents_all.append(np.asarray(z))
-        labels_all.append(np.argmax(one_hot_lbls, axis=-1))
-
-    latents_np = np.concatenate(latents_all, axis=0)
-    labels_np = np.concatenate(labels_all, axis=0)
-
-    rng_np = np.random.default_rng(int(jax.random.randint(dec_key, (), 0, 2**30)))
-    sampled_latents = []
-    for c in range(10):
-        mask = labels_np == c
-        if np.any(mask):
-            cls_z = latents_np[mask]
-            mu = cls_z.mean(axis=0)
-            std = cls_z.std(axis=0) + 1e-4
-        else:
-            mu = np.zeros(latent_dim, dtype=np.float32)
-            std = np.ones(latent_dim, dtype=np.float32) * 0.5
-        eps = rng_np.normal(size=(samples_per_class, latent_dim)).astype(np.float32)
-        sampled_latents.append(np.clip(mu + sample_temp * std * eps, -0.99, 0.99))
-
-    z_grid = jnp.asarray(np.concatenate(sampled_latents, axis=0))
-    decoded = np.asarray(decode_batch(z_grid, dec_key))
-    decoded_01 = np.clip(0.5 * decoded + 0.5, 0.0, 1.0)
-    return (
-        decoded_01.reshape(10, samples_per_class, image_size, image_size, 3),
-        train_cls_loader.class_names,
+    clamps_enc = build_clamps({"x": pair_imgs}, enc_struct, clamp_target=False)
+    enc_state = initialize_graph_state(
+        enc_struct, pair_imgs.shape[0], rng_key, clamps=clamps_enc, params=enc_params
     )
+    latents = np.asarray(enc_state.nodes["bottleneck"].z_mu).reshape(
+        n_pairs, 2, latent_dim
+    )
+
+    alphas = np.linspace(0.0, 1.0, n_steps, dtype=np.float32)[None, :, None]
+    interp_z = (1.0 - alphas) * latents[:, 0:1, :] + alphas * latents[:, 1:2, :]
+    flat_z = jnp.asarray(interp_z.reshape(n_pairs * n_steps, latent_dim))
+
+    clamps_dec = build_clamps({"x": flat_z}, dec_struct, clamp_target=False)
+    dec_state = initialize_graph_state(
+        dec_struct, flat_z.shape[0], rng_key, clamps=clamps_dec, params=dec_params
+    )
+    decoded = np.asarray(dec_state.nodes["output_img"].z_mu)
+    decoded_01 = np.clip(0.5 * decoded + 0.5, 0.0, 1.0)
+    return decoded_01.reshape(n_pairs, n_steps, image_size, image_size, 3)
 
 
 def save_rgb_png(rgb_uint8: np.ndarray, path: Path) -> None:
@@ -599,10 +578,9 @@ def run_single_trial(
     args,
     val_loader: ImageNetteLoader,
     sample_val_x: np.ndarray,
-    train_cls_loader: ImageNetteLoader,
     out_dir: Path,
     save_visuals: bool,
-) -> Tuple[Dict, np.ndarray | None, Tuple[str, ...]]:
+) -> Tuple[Dict, np.ndarray | None]:
     algorithm, inference = make_solver_spec(solver_name, args)
     trial_seed = args.seed + trial_idx * 1000
     master_key = jax.random.PRNGKey(trial_seed)
@@ -734,25 +712,24 @@ def run_single_trial(
     )
 
     recon_01 = None
-    class_names = train_cls_loader.class_names
     if save_visuals:
         recon_01 = reconstruct_batch(
             result.params, structure, sample_val_x[:n_vis], algorithm, eval_key
         )
-        gen_tiles, class_names = generate_class_samples(
+        np.save(out_dir / f"recon_{solver_name}.npy", recon_01)
+        interp_tiles = interpolate_latents(
             result.params,
             image_size=args.image_size,
             latent_dim=args.latent_dim,
             upsample_method=args.upsample,
             inference=inference,
-            train_cls_loader=train_cls_loader,
-            samples_per_class=4,
-            sample_temp=args.sample_temp,
+            images=sample_val_x[:n_vis],
+            n_steps=8,
             rng_key=sample_key,
         )
-        gen_path = out_dir / f"generated_{solver_name}.png"
-        save_rgb_png(make_grid(gen_tiles), gen_path)
-        print(f"Saved generated class grid: {gen_path}")
+        interp_path = out_dir / f"interpolations_{solver_name}.png"
+        save_rgb_png(make_grid(interp_tiles), interp_path)
+        print(f"Saved latent interpolation grid: {interp_path}")
 
     trial_record = {
         "trial": trial_idx,
@@ -765,7 +742,7 @@ def run_single_trial(
         "n_params": n_params,
         "history": history,
     }
-    return trial_record, recon_01, class_names
+    return trial_record, recon_01
 
 
 def main():
@@ -801,39 +778,25 @@ def main():
     n_vis = min(8, sample_val_x.shape[0])
     vis_orig_01 = np.clip(0.5 * sample_val_x[:n_vis] + 0.5, 0.0, 1.0)
 
-    train_cls_loader = ImageNetteLoader(
-        split=args.train_split,
-        batch_size=args.batch_size,
-        image_size=args.image_size,
-        task="classification",
-        shuffle=False,
-        normalize_mean=0.5,
-        normalize_std=0.5,
-    )
-
+    summary_path = out_dir / "summary.json"
     summary: Dict[str, Dict] = {}
-    recon_rows: List[np.ndarray] = [vis_orig_01]
-    recon_labels = ["original"]
+    if args.merge and summary_path.exists():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
 
     for solver_name in solvers:
         print(f"\n=== Solver: {solver_name.upper()} ===")
         trials = []
-        class_names = train_cls_loader.class_names
         for t in range(args.n_trials):
-            record, recon_01, class_names = run_single_trial(
+            record, _ = run_single_trial(
                 solver_name=solver_name,
                 trial_idx=t,
                 args=args,
                 val_loader=val_loader,
                 sample_val_x=sample_val_x,
-                train_cls_loader=train_cls_loader,
                 out_dir=out_dir,
                 save_visuals=(t == 0),
             )
             trials.append(record)
-            if recon_01 is not None:
-                recon_rows.append(recon_01)
-                recon_labels.append(solver_name)
 
         psnr_vals = np.array([r["val_psnr_db"] for r in trials])
         mse_vals = np.array([r["val_mse"] for r in trials])
@@ -846,19 +809,24 @@ def main():
             "val_psnr_se": psnr_stats.se,
             "val_mse_mean": mse_stats.mean,
             "val_mse_se": mse_stats.se,
-            "class_names": list(class_names),
             "trials": trials,
         }
 
-    if args.n_trials >= 2 and "backprop" in summary:
+    print("\n=== Summary (Mean +/- SE) ===")
+    for name, entry in summary.items():
+        print(
+            f"  {name:8s} (n={entry['n_trials']}): "
+            f"PSNR={entry['val_psnr_mean']:.2f} +/- {entry['val_psnr_se']:.2f} dB, "
+            f"MSE={entry['val_mse_mean']:.5f} +/- {entry['val_mse_se']:.5f}"
+        )
+
+    if "backprop" in summary and summary["backprop"]["n_trials"] >= 2:
         print("\n=== Paired Comparisons vs Backprop (PSNR dB) ===")
         bp_psnr = np.array([r["val_psnr_db"] for r in summary["backprop"]["trials"]])
-        for solver_name in solvers:
-            if solver_name == "backprop":
+        for solver_name, entry in summary.items():
+            if solver_name == "backprop" or entry["n_trials"] != len(bp_psnr):
                 continue
-            s_psnr = np.array(
-                [r["val_psnr_db"] for r in summary[solver_name]["trials"]]
-            )
+            s_psnr = np.array([r["val_psnr_db"] for r in entry["trials"]])
             ttest = paired_ttest(s_psnr, bp_psnr)
             print(
                 f"  {solver_name} - backprop: delta={ttest.mean_difference:+.3f} dB, "
@@ -866,13 +834,20 @@ def main():
                 f"({'*' if ttest.significant_at_05 else 'ns'})"
             )
 
+    recon_rows: List[np.ndarray] = [vis_orig_01]
+    recon_labels = ["original"]
+    for name in summary:
+        recon_file = out_dir / f"recon_{name}.npy"
+        if recon_file.exists():
+            recon_rows.append(np.load(recon_file))
+            recon_labels.append(name)
+
     recon_path = out_dir / "reconstructions_compare.png"
     save_rgb_png(make_grid(np.stack(recon_rows, axis=0)), recon_path)
     print(
         f"\nSaved reconstruction comparison grid ({', '.join(recon_labels)}): {recon_path}"
     )
 
-    summary_path = out_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"Saved summary metrics: {summary_path}")
 

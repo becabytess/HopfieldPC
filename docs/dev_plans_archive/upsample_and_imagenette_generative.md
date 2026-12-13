@@ -10,7 +10,7 @@ FabricPC provides spatial downsampling and feature-extraction primitives (`ConvN
 **Intended outcome:**
 1. Add `Upsample` (`fabricpc/nodes/upsample.py`, exported from `fabricpc/nodes/__init__.py`) — a weightless 1D/2D/3D spatial upsampling node implementing the `NodeBase` `predict()` contract (`fabricpc/nodes/base.py:331-392`), supporting `"nearest"` and `"bilinear"` interpolation.
 2. Add `ImageNetteLoader` (`fabricpc/utils/data/dataloader.py`, exported from `fabricpc/utils/data/__init__.py`) — resizing ImageNette photos to a fixed `(image_size, image_size, 3)` tensor and supporting both `"generative"` (`(images, images)`) and `"classification"` (`(images, one_hot_labels)`) tasks.
-3. Add `examples/imagenette_generative_demo.py` — a convolutional encoder-decoder on `64x64` ImageNette comparing `sPC`, `ePC`, and `backprop` on the identical `GraphStructure`, reporting reconstruction MSE/PSNR, `RegimeProbe` regime diagnostics, and class-conditional latent sampling grids.
+3. Add `examples/imagenette_generative_demo.py` — a convolutional encoder-decoder on `64x64` ImageNette comparing `sPC`, `ePC`, and `backprop` on the identical `GraphStructure`, reporting reconstruction MSE/PSNR, `RegimeProbe` regime diagnostics, and latent-interpolation grids (`interpolations_<solver>.png`), with `--merge` support for multi-session runs.
 4. Update `docs/user_guides/04_building_models.md`, `docs/user_guides/10_api_nodes.md`, and `docs/user_guides/14_api_data.md` so documentation snippet and default-signature contract tests (`tests/test_doc_snippets.py`, `tests/test_doc_defaults.py`) stay accurate.
 
 ---
@@ -41,8 +41,8 @@ Following `ConvNode` (`fabricpc/nodes/convolutional.py:82-95`) and `MaxPool`/`Av
 
 Unlike MNIST/CIFAR (`_TfdsImageLoader` in `fabricpc/utils/data/dataloader.py:20-124`), ImageNette images vary in resolution and aspect ratio, so batching before resizing fails. Furthermore, TFDS `imagenette/160px-v2` exposes `"train"` and `"validation"` splits (not `"test"`).
 - `ImageNetteLoader` decodes and resizes each sample inside `tf.data` via `tf.image.resize(..., [image_size, image_size])` before batching.
-- Supports `task="generative"` (yields `(images, images)`) and `task="classification"` (yields `(images, one_hot_labels)`), plus `split="test"` mapped cleanly or validated with an actionable message (`"validation"` is TFDS's held-out split; supporting `"test"` as an optional alias or documented split keeps callers ergonomic — we accept `"train"`, `"validation"`, and map `"test"` -> `"validation"` cleanly or document `"validation"` explicitly). Wait: let's check whether `"test"` alias or explicit `"validation"` is clearer: mapping `"test"` -> `"validation"` (or supporting TFDS slice syntax like `"validation[:50%]"`) makes `ImageNetteLoader` drop-in compatible with `train`/`test` demo scripts while still honoring `"validation"`.
-- Exposes `class_names` (the 10 ImageNette synset/human labels) and integer `raw_labels` helper or `return_labels`? Wait: keeping `__iter__` strictly yielding `(x, y)` tuples preserves 100% compatibility with `fabricpc.training.train()` and `evaluate()`. For class-conditional latent sampling in the demo, the demo can load a `task="classification"` evaluation loader over the same deterministic `seed` or read labels cleanly!
+- Supports `task="generative"` (yields `(images, images)`) and `task="classification"` (yields `(images, one_hot_labels)`), and maps `split="test"` to TFDS `"validation"` (preserving slice suffixes such as `"test[:50%]"`) so callers remain drop-in compatible with `train`/`test` demo scripts while honoring `"validation"`.
+- Exposes `class_names` (the 10 ImageNette synset labels) while keeping `__iter__` strictly yielding `(x, y)` pairs for compatibility with `fabricpc.training.train()` and `evaluate()`.
 
 ---
 
@@ -59,6 +59,6 @@ Unlike MNIST/CIFAR (`_TfdsImageLoader` in `fabricpc/utils/data/dataloader.py:20-
 | `docs/user_guides/04_building_models.md` | Edit | Document `Upsample` alongside `MaxPool` / `AvgPool`. |
 | `docs/user_guides/10_api_nodes.md` | Edit | Add `Upsample` API section and parameter table (verified by `tests/test_doc_defaults.py`). |
 | `docs/user_guides/14_api_data.md` | Edit | Add `ImageNetteLoader` summary row, example, and parameter table. |
-| `examples/imagenette_generative_demo.py` | **New** | Convolutional PC autoencoder + class-latent sampling demo comparing `sPC`, `ePC`, and `backprop` on ImageNette. |
+| `examples/imagenette_generative_demo.py` | **New** | Convolutional PC autoencoder + latent-interpolation demo comparing `sPC`, `ePC`, and `backprop` on ImageNette. |
 
 Existing `NodeBase` contract tests (`tests/test_node_contract.py`), doc snippet tests (`tests/test_doc_snippets.py`), and doc default tests (`tests/test_doc_defaults.py`) will automatically audit the new exports and documentation.
