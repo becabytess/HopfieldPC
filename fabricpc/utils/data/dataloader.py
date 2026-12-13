@@ -1,3 +1,5 @@
+from typing import Optional
+
 import numpy as np
 from fabricpc.utils.data.data_utils import one_hot, split_np_seed
 
@@ -697,12 +699,16 @@ class ImageNetteLoader:
         image_size: int = 64,
         task: str = "classification",
         shuffle: bool = True,
-        seed: int = None,
+        seed: Optional[int] = None,
         tensor_format: str = "NHWC",
         normalize_mean=0.0,
         normalize_std=1.0,
         variant: str = "160px-v2",
     ):
+        if not isinstance(split, str) or not split.strip():
+            raise ValueError(
+                f"ImageNetteLoader split must be a non-empty string, got {split!r}."
+            )
         if task not in self._VALID_TASKS:
             raise ValueError(
                 f"ImageNetteLoader task must be one of {self._VALID_TASKS}, got {task!r}."

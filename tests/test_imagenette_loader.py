@@ -9,6 +9,8 @@ from fabricpc.utils.data import ImageNetteLoader
 
 
 def test_validation_errors_before_tfds():
+    with pytest.raises(ValueError, match="split"):
+        ImageNetteLoader("", batch_size=4)
     with pytest.raises(ValueError, match="task"):
         ImageNetteLoader("train", batch_size=4, task="invalid")
     with pytest.raises(ValueError, match="tensor_format"):
@@ -100,3 +102,21 @@ def test_mocked_variable_size_resizing_and_modes(monkeypatch):
     assert np.allclose(gx, gy)
     assert np.allclose(gx[0], 1.0)  # (1.0 - 0.5) / 0.5 == 1.0
     assert np.allclose(gx[2], -1.0)  # (0.0 - 0.5) / 0.5 == -1.0
+
+    # Per-channel normalization broadcasts across (B, H, W, 3) and supports multi-epoch iter.
+    per_ch_loader = ImageNetteLoader(
+        split="test",
+        batch_size=5,
+        image_size=16,
+        task="generative",
+        shuffle=False,
+        normalize_mean=(1.0, 0.5, 0.0),
+        normalize_std=(0.5, 0.5, 0.5),
+    )
+    px1, py1 = next(iter(per_ch_loader))
+    px2, _ = next(iter(per_ch_loader))
+    assert np.allclose(px1, px2)
+    assert np.allclose(px1, py1)
+    assert np.allclose(px1[0, ..., 0], 0.0)  # (1.0 - 1.0) / 0.5
+    assert np.allclose(px1[0, ..., 1], 1.0)  # (1.0 - 0.5) / 0.5
+    assert np.allclose(px1[0, ..., 2], 2.0)  # (1.0 - 0.0) / 0.5

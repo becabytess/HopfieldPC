@@ -73,10 +73,21 @@ class TestUpsampleValidation:
         node = Upsample(shape=(8, 8, 4), name="up", method="BILINEAR")
         assert node._extra_config["method"] == "bilinear"
 
+    def test_non_sequence_scale_factor_raises(self):
+        with pytest.raises(TypeError, match="scale_factor"):
+            Upsample(shape=(8, 8, 4), name="bad", scale_factor=2)
+        with pytest.raises(TypeError, match="scale_factor"):
+            Upsample(shape=(8, 8, 4), name="bad", scale_factor="22")
+
     def test_bad_spatial_rank_raises(self):
         node = Upsample(shape=(10,), name="bad")
         with pytest.raises(ValueError, match="spatial_rank"):
             self._init(node, (5,))
+
+    def test_non_positive_shape_dim_raises(self):
+        node = Upsample(shape=(0, 8, 4), name="bad")
+        with pytest.raises(ValueError, match="positive integers"):
+            self._init(node, (0, 4, 4))
 
     def test_scale_factor_length_mismatch_raises(self):
         node = Upsample(shape=(8, 8, 4), name="bad", scale_factor=(2,))
@@ -233,6 +244,34 @@ class TestUpsampleForward:
             jax.image.resize(x1 + x2, (2, 8, 8, 3), method="bilinear", antialias=False)
         )
         assert jnp.allclose(new_state.z_mu, expected)
+
+    def test_empty_inputs_raises(self):
+        node = Upsample(shape=(8, 8, 3), name="up", scale_factor=(2, 2))
+        state = _make_state(jnp.zeros((2, 8, 8, 3)))
+        node_info = _make_node_info(
+            node, (8, 8, 3), {"scale_factor": (2, 2), "method": "nearest"}, in_edges=()
+        )
+        with pytest.raises(ValueError, match="no input edges"):
+            Upsample.predict(NodeParams(weights={}, biases={}), {}, state, node_info)
+
+    def test_predict_ignores_z_latent_values(self):
+        x = jax.random.normal(jax.random.PRNGKey(3), (2, 4, 4, 3))
+        node = Upsample(
+            shape=(8, 8, 3), name="up", scale_factor=(2, 2), method="bilinear"
+        )
+        state_a = _make_state(jnp.zeros((2, 8, 8, 3)))
+        state_b = state_a._replace(z_latent=jnp.ones_like(state_a.z_latent) * 9.5)
+        node_info = _make_node_info(
+            node, (8, 8, 3), {"scale_factor": (2, 2), "method": "bilinear"}
+        )
+        mu_a, aux_a = Upsample.predict(
+            NodeParams(weights={}, biases={}), {"src->up:in": x}, state_a, node_info
+        )
+        mu_b, aux_b = Upsample.predict(
+            NodeParams(weights={}, biases={}), {"src->up:in": x}, state_b, node_info
+        )
+        assert aux_a is None and aux_b is None
+        assert jnp.array_equal(mu_a, mu_b)
 
 
 class TestUpsamplePCIntegration:

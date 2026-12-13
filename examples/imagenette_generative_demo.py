@@ -79,7 +79,7 @@ import struct
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -96,7 +96,7 @@ from fabricpc.core import (
     TanhActivation,
     epsilon_spectrum,
 )
-from fabricpc.core.inference import run_inference
+from fabricpc.core.inference import InferenceBase, run_inference
 from fabricpc.core.mupc import MuPCConfig
 from fabricpc.core.topology import Edge
 from fabricpc.core.types import GraphParams, GraphStructure, NodeParams
@@ -109,10 +109,11 @@ from fabricpc.nodes import (
     ConvNode,
     IdentityNode,
     Linear,
+    NodeBase,
     Upsample,
 )
 from fabricpc.training import EvalMetric, RegimeProbe, build_clamps, evaluate, train
-from fabricpc.training.trainer import convert_batch
+from fabricpc.training.trainer import Algorithm, convert_batch
 from fabricpc.utils.data import ImageNetteLoader
 
 setup_jax()
@@ -191,50 +192,44 @@ def parse_args():
 
 
 def _encoder_nodes_and_edges(image_size: int, latent_dim: int):
-    if image_size % 16 != 0:
-        raise ValueError(f"image_size must be divisible by 16, got {image_size}")
-    s1, s2, s3, s4 = image_size // 2, image_size // 4, image_size // 8, image_size // 16
+    if image_size <= 0 or image_size % 16 != 0:
+        raise ValueError(
+            f"image_size must be a positive multiple of 16, got {image_size}"
+        )
 
     act = GeluActivation()
     w_init = MuPCInitializer()
 
     input_img = IdentityNode(shape=(image_size, image_size, 3), name="input_img")
-    enc_conv1 = ConvNode(
-        shape=(image_size, image_size, 32),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="enc_conv1",
-    )
-    enc_pool1 = AvgPool(shape=(s1, s1, 32), window_shape=(2, 2), name="enc_pool1")
-    enc_conv2 = ConvNode(
-        shape=(s1, s1, 64),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="enc_conv2",
-    )
-    enc_pool2 = AvgPool(shape=(s2, s2, 64), window_shape=(2, 2), name="enc_pool2")
-    enc_conv3 = ConvNode(
-        shape=(s2, s2, 128),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="enc_conv3",
-    )
-    enc_pool3 = AvgPool(shape=(s3, s3, 128), window_shape=(2, 2), name="enc_pool3")
-    enc_conv4 = ConvNode(
-        shape=(s3, s3, 128),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="enc_conv4",
-    )
-    enc_pool4 = AvgPool(shape=(s4, s4, 128), window_shape=(2, 2), name="enc_pool4")
+    nodes: List[NodeBase] = [input_img]
+    edges: List[Edge] = []
+    prev: NodeBase = input_img
+    spatial = image_size
+
+    for idx, ch in enumerate((32, 64, 128, 128), start=1):
+        conv = ConvNode(
+            shape=(spatial, spatial, ch),
+            kernel_size=(3, 3),
+            padding="SAME",
+            activation=act,
+            weight_init=w_init,
+            name=f"enc_conv{idx}",
+        )
+        spatial //= 2
+        pool = AvgPool(
+            shape=(spatial, spatial, ch),
+            window_shape=(2, 2),
+            name=f"enc_pool{idx}",
+        )
+        nodes.extend([conv, pool])
+        edges.extend(
+            [
+                Edge(source=prev, target=conv.slot("in")),
+                Edge(source=conv, target=pool.slot("in")),
+            ]
+        )
+        prev = pool
+
     bottleneck = Linear(
         shape=(latent_dim,),
         flatten_input=True,
@@ -242,37 +237,15 @@ def _encoder_nodes_and_edges(image_size: int, latent_dim: int):
         weight_init=w_init,
         name="bottleneck",
     )
-
-    nodes = [
-        input_img,
-        enc_conv1,
-        enc_pool1,
-        enc_conv2,
-        enc_pool2,
-        enc_conv3,
-        enc_pool3,
-        enc_conv4,
-        enc_pool4,
-        bottleneck,
-    ]
-    edges = [
-        Edge(source=input_img, target=enc_conv1.slot("in")),
-        Edge(source=enc_conv1, target=enc_pool1.slot("in")),
-        Edge(source=enc_pool1, target=enc_conv2.slot("in")),
-        Edge(source=enc_conv2, target=enc_pool2.slot("in")),
-        Edge(source=enc_pool2, target=enc_conv3.slot("in")),
-        Edge(source=enc_conv3, target=enc_pool3.slot("in")),
-        Edge(source=enc_pool3, target=enc_conv4.slot("in")),
-        Edge(source=enc_conv4, target=enc_pool4.slot("in")),
-        Edge(source=enc_pool4, target=bottleneck.slot("in")),
-    ]
+    nodes.append(bottleneck)
+    edges.append(Edge(source=prev, target=bottleneck.slot("in")))
     return nodes, edges, input_img, bottleneck
 
 
 def _decoder_nodes_and_edges(
     image_size: int,
     upsample_method: str,
-    bottleneck_node,
+    bottleneck_node: NodeBase,
 ):
     s1, s2, s3, s4 = image_size // 2, image_size // 4, image_size // 8, image_size // 16
     act = GeluActivation()
@@ -285,78 +258,43 @@ def _decoder_nodes_and_edges(
         weight_init=w_init,
         name="dec_proj",
     )
-    up1 = Upsample(
-        shape=(s3, s3, 128), scale_factor=(2, 2), method=upsample_method, name="up1"
-    )
-    dec_conv1 = ConvNode(
-        shape=(s3, s3, 128),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="dec_conv1",
-    )
-    up2 = Upsample(
-        shape=(s2, s2, 128), scale_factor=(2, 2), method=upsample_method, name="up2"
-    )
-    dec_conv2 = ConvNode(
-        shape=(s2, s2, 64),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="dec_conv2",
-    )
-    up3 = Upsample(
-        shape=(s1, s1, 64), scale_factor=(2, 2), method=upsample_method, name="up3"
-    )
-    dec_conv3 = ConvNode(
-        shape=(s1, s1, 32),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=act,
-        weight_init=w_init,
-        name="dec_conv3",
-    )
-    up4 = Upsample(
-        shape=(image_size, image_size, 32),
-        scale_factor=(2, 2),
-        method=upsample_method,
-        name="up4",
-    )
-    output_img = ConvNode(
-        shape=(image_size, image_size, 3),
-        kernel_size=(3, 3),
-        padding="SAME",
-        activation=TanhActivation(),
-        energy=GaussianEnergy(),
-        weight_init=w_init,
-        name="output_img",
-    )
+    nodes: List[NodeBase] = [dec_proj]
+    edges: List[Edge] = [Edge(source=bottleneck_node, target=dec_proj.slot("in"))]
+    prev: NodeBase = dec_proj
 
-    nodes = [
-        dec_proj,
-        up1,
-        dec_conv1,
-        up2,
-        dec_conv2,
-        up3,
-        dec_conv3,
-        up4,
-        output_img,
-    ]
-    edges = [
-        Edge(source=bottleneck_node, target=dec_proj.slot("in")),
-        Edge(source=dec_proj, target=up1.slot("in")),
-        Edge(source=up1, target=dec_conv1.slot("in")),
-        Edge(source=dec_conv1, target=up2.slot("in")),
-        Edge(source=up2, target=dec_conv2.slot("in")),
-        Edge(source=dec_conv2, target=up3.slot("in")),
-        Edge(source=up3, target=dec_conv3.slot("in")),
-        Edge(source=dec_conv3, target=up4.slot("in")),
-        Edge(source=up4, target=output_img.slot("in")),
-    ]
-    return nodes, edges, output_img
+    stage_specs = (
+        (s3, 128, 128),
+        (s2, 128, 64),
+        (s1, 64, 32),
+        (image_size, 32, 3),
+    )
+    for idx, (spatial, up_ch, out_ch) in enumerate(stage_specs, start=1):
+        is_last = idx == len(stage_specs)
+        up = Upsample(
+            shape=(spatial, spatial, up_ch),
+            scale_factor=(2, 2),
+            method=upsample_method,
+            name=f"up{idx}",
+        )
+        conv = ConvNode(
+            shape=(spatial, spatial, out_ch),
+            kernel_size=(3, 3),
+            padding="SAME",
+            activation=TanhActivation() if is_last else act,
+            energy=GaussianEnergy(),
+            weight_init=w_init,
+            name="output_img" if is_last else f"dec_conv{idx}",
+        )
+        nodes.extend([up, conv])
+        edges.extend(
+            [
+                Edge(source=prev, target=up.slot("in")),
+                Edge(source=up, target=conv.slot("in")),
+            ]
+        )
+        prev = conv
+
+    return nodes, edges, prev
 
 
 def build_autoencoder_graph(
@@ -446,6 +384,7 @@ def _target_energy_fn(state, batch, structure):
     e = type(node_info.energy).energy(
         y, state.nodes[out_name].z_mu, node_info.energy.config
     )
+    # GaussianEnergy sums over (H, W, C=3); normalizing by H*W yields 6 * mse_01.
     n_positions = float(y.shape[1] * y.shape[2])
     return e, jnp.full(e.shape, n_positions)
 
@@ -483,20 +422,24 @@ def interpolate_latents(
     image_size: int,
     latent_dim: int,
     upsample_method: str,
-    inference,
+    inference: InferenceBase,
     images: np.ndarray,
     n_steps: int = 8,
-    rng_key: jax.Array = None,
+    rng_key: Optional[jax.Array] = None,
 ) -> np.ndarray:
     """Encode pairs of validation images and linearly interpolate through the decoder."""
     if rng_key is None:
         rng_key = jax.random.PRNGKey(0)
+    n_pairs = images.shape[0] // 2
+    if n_pairs < 1:
+        raise ValueError(
+            f"Need at least 2 images to interpolate latents, got {images.shape[0]}."
+        )
     enc_struct = build_encoder_graph(image_size, latent_dim, inference)
     dec_struct = build_decoder_graph(image_size, latent_dim, upsample_method, inference)
     enc_params = slice_params(trained_params, enc_struct)
     dec_params = slice_params(trained_params, dec_struct)
 
-    n_pairs = images.shape[0] // 2
     pair_imgs = jnp.asarray(images[: n_pairs * 2])
 
     clamps_enc = build_clamps({"x": pair_imgs}, enc_struct, clamp_target=False)
@@ -562,7 +505,7 @@ def make_grid(tiles: np.ndarray, pad: int = 2) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def make_solver_spec(solver_name: str, args) -> Tuple[str, object]:
+def make_solver_spec(solver_name: str, args) -> Tuple[Algorithm, InferenceBase]:
     if solver_name == "epc":
         return "pc", EPCInference(eta_infer=args.epc_eta, infer_steps=args.epc_steps)
     if solver_name == "spc":
@@ -584,7 +527,7 @@ def run_single_trial(
     sample_val_x: np.ndarray,
     out_dir: Path,
     save_visuals: bool,
-) -> Tuple[Dict, np.ndarray | None]:
+) -> Tuple[Dict, Optional[np.ndarray]]:
     algorithm, inference = make_solver_spec(solver_name, args)
     trial_seed = args.seed + trial_idx * 1000
     master_key = jax.random.PRNGKey(trial_seed)
@@ -604,7 +547,7 @@ def run_single_trial(
 
     if trial_idx == 0:
         print(f"Nodes: {len(structure.nodes)}, Parameters: {n_params:,}")
-        if solver_name == "epc":
+        if isinstance(inference, EPCInference):
             probe_clamps = build_clamps(
                 convert_batch((sample_val_x[:n_vis], sample_val_x[:n_vis])),
                 structure,
@@ -623,15 +566,16 @@ def run_single_trial(
             structure,
             clamp_target=True,
         )
+        epc_inference = (
+            inference
+            if isinstance(inference, EPCInference)
+            else EPCInference(eta_infer=args.epc_eta, infer_steps=args.epc_steps)
+        )
         probe = RegimeProbe(
             structure,
             probe_clamps=probe_clamps,
             every=args.track_regime,
-            inference=(
-                inference
-                if solver_name == "epc"
-                else EPCInference(eta_infer=args.epc_eta, infer_steps=args.epc_steps)
-            ),
+            inference=epc_inference,
             key=probe_key,
             csv_path=out_dir / f"regime_{solver_name}.csv",
         )
@@ -721,19 +665,20 @@ def run_single_trial(
             result.params, structure, sample_val_x[:n_vis], algorithm, eval_key
         )
         np.save(out_dir / f"recon_{solver_name}.npy", recon_01)
-        interp_tiles = interpolate_latents(
-            result.params,
-            image_size=args.image_size,
-            latent_dim=args.latent_dim,
-            upsample_method=args.upsample,
-            inference=inference,
-            images=sample_val_x[:n_vis],
-            n_steps=8,
-            rng_key=sample_key,
-        )
-        interp_path = out_dir / f"interpolations_{solver_name}.png"
-        save_rgb_png(make_grid(interp_tiles), interp_path)
-        print(f"Saved latent interpolation grid: {interp_path}")
+        if n_vis >= 2:
+            interp_tiles = interpolate_latents(
+                result.params,
+                image_size=args.image_size,
+                latent_dim=args.latent_dim,
+                upsample_method=args.upsample,
+                inference=inference,
+                images=sample_val_x[:n_vis],
+                n_steps=8,
+                rng_key=sample_key,
+            )
+            interp_path = out_dir / f"interpolations_{solver_name}.png"
+            save_rgb_png(make_grid(interp_tiles), interp_path)
+            print(f"Saved latent interpolation grid: {interp_path}")
 
     trial_record = {
         "trial": trial_idx,
@@ -760,6 +705,29 @@ def main():
         args.val_split = "validation[:16]"
 
     solvers = [s.strip().lower() for s in args.solvers.split(",") if s.strip()]
+    if not solvers:
+        raise ValueError("--solvers must select at least one of epc, spc, backprop.")
+    for s in solvers:
+        make_solver_spec(s, args)
+    if args.image_size <= 0 or args.image_size % 16 != 0:
+        raise ValueError(
+            f"--image_size must be a positive multiple of 16, got {args.image_size}"
+        )
+    if args.eval_every < 0:
+        raise ValueError(f"--eval_every must be >= 0, got {args.eval_every}")
+    for flag, val in (
+        ("--num_epochs", args.num_epochs),
+        ("--n_trials", args.n_trials),
+        ("--batch_size", args.batch_size),
+        ("--latent_dim", args.latent_dim),
+        ("--epc_eta", args.epc_eta),
+        ("--epc_steps", args.epc_steps),
+        ("--spc_eta", args.spc_eta),
+        ("--spc_steps", args.spc_steps),
+    ):
+        if val <= 0:
+            raise ValueError(f"{flag} must be positive, got {val}")
+
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -857,7 +825,14 @@ def main():
     for name in summary:
         recon_file = out_dir / f"recon_{name}.npy"
         if recon_file.exists():
-            recon_rows.append(np.load(recon_file))
+            arr = np.load(recon_file)
+            if arr.shape != vis_orig_01.shape:
+                print(
+                    f"Skipping {recon_file.name}: shape {arr.shape} != "
+                    f"{vis_orig_01.shape}"
+                )
+                continue
+            recon_rows.append(arr)
             recon_labels.append(name)
 
     recon_path = out_dir / "reconstructions_compare.png"

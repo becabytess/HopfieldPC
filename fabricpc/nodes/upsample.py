@@ -25,6 +25,7 @@ decoders). ``get_variance_factor`` returns ``1.0`` for both methods.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Dict, Optional, Tuple, TYPE_CHECKING
 
 import jax
@@ -83,6 +84,13 @@ class Upsample(NodeBase):
         normalized_method = method.lower()
 
         if scale_factor is not None:
+            if isinstance(scale_factor, (str, bytes)) or not isinstance(
+                scale_factor, Sequence
+            ):
+                raise TypeError(
+                    f"Upsample scale_factor must be a sequence of positive integers "
+                    f"or None, got {scale_factor!r}."
+                )
             scale_factor = tuple(scale_factor)
 
         super().__init__(
@@ -124,6 +132,12 @@ class Upsample(NodeBase):
                 f"Upsample shape must have 2-4 elements (spatial_rank 1/2/3). "
                 f"Got shape={node_shape}."
             )
+        for axis, dim in enumerate(node_shape):
+            if not isinstance(dim, int) or isinstance(dim, bool) or dim <= 0:
+                raise ValueError(
+                    f"Upsample shape dimensions must be positive integers, "
+                    f"got shape={node_shape} (invalid entry at axis {axis})."
+                )
 
         scale_factor = config.get("scale_factor")
         if scale_factor is not None:
@@ -188,7 +202,15 @@ class Upsample(NodeBase):
         node_info: NodeInfo,
     ) -> Tuple[jnp.ndarray, None]:
         """Sum incoming edges, spatially resize, and apply activation."""
-        x_sum = sum(inputs.values())
+        if not inputs:
+            raise ValueError(
+                f"Upsample node '{node_info.name}' received no input edges."
+            )
+        input_iter = iter(inputs.values())
+        x_sum = next(input_iter)
+        for x in input_iter:
+            x_sum = x_sum + x
+
         target_shape = (x_sum.shape[0], *node_info.shape)
         method = node_info.node_config["method"]
 

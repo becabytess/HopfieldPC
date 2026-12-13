@@ -234,6 +234,7 @@ For a matmul against unit-variance weights, `v` is the Kaiming fan_in: each outp
 | IdentityNode / SkipConnection | 1 | Weightless sum, no reduction |
 | AvgPool | `1/n` | Mean over `n` cells, so `a` amplifies by `sqrt(n)` |
 | MaxPool | 1 | No distribution-free factor exists — see below |
+| Upsample | 1 | Nearest-neighbor exact (`v = 1`); bilinear preserves variance on conv feature maps |
 | StorkeyHopfield | `(1 + s²r)/(1 + s)²` | Strength-weighted blend; `s` = hopfield_strength |
 
 **AvgPool.** A mean over `n` cells divides a sum of `n` terms by `n`, so for uncorrelated cells it multiplies variance by `1/n` exactly, independent of the input distribution. `n` is the window volume, or every spatial dimension under `global_pool=True`. This is the same convention muPC applies to a `K_slot`-way edge sum (`1/sqrt(K_slot)`, not `1/K_slot`): both are sums, and both are normalized to preserve variance rather than magnitude. Real conv feature maps are spatially correlated, so the realized reduction lies between `1/n` and `1` and `sqrt(n)` over-corrects in proportion — the same independence assumption Kaiming already makes across a weight matrix's fan_in.
