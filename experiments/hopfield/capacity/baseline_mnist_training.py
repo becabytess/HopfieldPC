@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 from functools import partial
-from pathlib import Path
 
 import jax
 import numpy as np
@@ -28,6 +27,12 @@ from fabricpc.training import evaluate
 from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
 
 from .data_loader import dataset_arguments, load_dataset
+from .run_config import (
+    FULL_TRAINING_EPOCHS,
+    SMOKE_TRAINING_EPOCHS,
+    run_arguments,
+    run_directory,
+)
 
 LAYERS = ("pixels", "hidden1", "hidden2", "class")
 
@@ -105,19 +110,24 @@ def train_encoder(data, config, structure, epochs, seed, log_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     dataset_arguments(parser)
-    parser.add_argument("--run-dir", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, required=True)
+    run_arguments(parser)
+    parser.add_argument("--epochs", type=int, help="Override the training budget.")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    if args.epochs < 1 or args.seed < 0:
+    if (args.epochs is not None and args.epochs < 1) or args.seed < 0:
         parser.error("--epochs must be positive and --seed must be nonnegative")
 
-    directory = args.run_dir
-    saved = json.loads((directory / "best_tuned_values.txt").read_text())
+    directory = run_directory(args)
+    settings_file = directory / "best_tuned_values.txt"
+    if not settings_file.is_file():
+        parser.error(f"Run tune_fabricpc first. Missing {settings_file}.")
+    saved = json.loads(settings_file.read_text())
     settings = saved["config"]
     for field in ("seeds", "hidden_widths", "memory_layers"):
         settings[field] = tuple(settings[field])
     config = BenchmarkConfig(**settings)
+    default_epochs = SMOKE_TRAINING_EPOCHS if config.smoke else FULL_TRAINING_EPOCHS
+    epochs = default_epochs if args.epochs is None else args.epochs
     datasets, split = load_dataset(
         args.dataset, smoke=config.smoke, download=not args.offline
     )
@@ -128,7 +138,7 @@ def main():
     train = datasets["train"]
     structure = build_graph(train[0].shape[1], train[1].shape[1], config)
     params = train_encoder(
-        train, config, structure, args.epochs, args.seed, directory / "training_log.txt"
+        train, config, structure, epochs, args.seed, directory / "training_log.txt"
     )
     params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
     features = frozen_features(params, structure, train, args.seed, config.batch_size)
@@ -158,7 +168,7 @@ def main():
             "features_sha256": _fingerprint([features]),
             "shape": list(features.shape),
             "seed": args.seed,
-            "epochs": args.epochs,
+            "epochs": epochs,
             "test": report,
         },
     )

@@ -6,16 +6,22 @@ Install the repository and the report's plotting dependency in your environment.
 
 ```bash
 python -m pip install -e . plotly
-run_dir=outputs/hopfield_capacity/fashion
 python -m experiments.hopfield.capacity.data_loader
-python -m experiments.hopfield.capacity.tune_fabricpc --run-dir "$run_dir"
-python -m experiments.hopfield.capacity.baseline_mnist_training --run-dir "$run_dir" --epochs 100
+python -m experiments.hopfield.capacity.tune_fabricpc
+python -m experiments.hopfield.capacity.baseline_mnist_training
 
 for method in fabricpc_control fixed_bank jku storkey ema momentum kalman hybrid; do
-    python -m "experiments.hopfield.capacity.$method" --run-dir "$run_dir"
+    python -m "experiments.hopfield.capacity.$method"
 done
-python -m experiments.hopfield.capacity.plot_capacity --run-dir "$run_dir"
+python -m experiments.hopfield.capacity.plot_capacity
 ```
+
+## Run settings
+
+All stages use the full-run output directory defined in run_config.py.
+The default is outputs/hopfield_capacity/fashion_full. Baseline training
+uses 100 epochs by default. Set a new full-run output directory in
+run_config.py for a separate baseline training run.
 
 ## Dataset cache
 
@@ -41,7 +47,6 @@ The trainer writes training_log.txt and exports frozen hidden2 features for
 the training split. The log contains one row per epoch, batch, inference
 pass, and graph node. Energy is the batch mean for that node. Accuracy
 comes from the classifier predictions computed on the same pass.
-Use a fresh run directory for each full baseline training run.
 
 ## Recall protocol
 
@@ -71,7 +76,8 @@ sampled N with error strictly below the chosen threshold, 5% by default.
 A blank value indicates that every tested N missed the cutoff. A passing
 55,000 is the largest tested size.
 
-For a quick check, use a fresh run directory, add --smoke to the tuning and
-recall commands, and use --epochs 1 for baseline training. The smoke preset
-uses the same data loader and covers N below and above 64 with 80 training
-examples. Use --help on each runner to inspect its options.
+For a quick check, run the same commands with --smoke after each tuning,
+training, recall, and plotting module. The loader command needs no flags.
+Smoke mode uses outputs/hopfield_capacity/fashion_smoke, one training
+epoch, and 80 training examples. Use --help on any runner to inspect its
+options.

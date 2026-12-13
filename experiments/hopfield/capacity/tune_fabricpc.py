@@ -4,22 +4,22 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
-from pathlib import Path
 
 from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json, tune_fabricpc
 from fabricpc.hopfield.benchmarks.frozen_energy import BenchmarkConfig
 
 from .data_loader import dataset_arguments, load_dataset
+from .run_config import run_arguments, run_directory
 from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     dataset_arguments(parser)
-    parser.add_argument("--run-dir", type=Path, required=True)
+    run_arguments(parser)
     parser.add_argument("--tuning-epochs", type=int, default=20)
-    parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    directory = run_directory(args)
     datasets, fingerprint = load_dataset(
         args.dataset, smoke=args.smoke, download=not args.offline
     )
@@ -34,12 +34,12 @@ def main():
         datasets["train"],
         datasets["validation"],
         config,
-        args.run_dir / "tuning",
+        directory / "tuning",
         ranges=SMOKE_RANGES if args.smoke else TUNING_RANGES,
         log_progress=False,
     )
     winner = summary["best"]
-    path = args.run_dir / "best_tuned_values.txt"
+    path = directory / "best_tuned_values.txt"
     _write_json(
         path,
         {

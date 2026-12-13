@@ -17,6 +17,8 @@ import numpy as np
 from fabricpc.hopfield import multi_step_retrieve
 from fabricpc.hopfield.benchmarks.frozen_energy import _fingerprint
 
+from .run_config import run_arguments, run_directory
+
 SIZES = (16, 40, 64, 256, 1000, 10_000, 55_000)
 BETAS = (2.0, 10.0, 20.0, 50.0, 100.0)
 SOURCES = ("random", "encoder")
@@ -146,7 +148,7 @@ def _probes(patterns, args):
 
 def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
     parser = argparse.ArgumentParser(description=f"Run the {method} capacity sweep.")
-    parser.add_argument("--run-dir", type=Path, required=True)
+    run_arguments(parser)
     parser.add_argument("--sources", nargs="+", choices=SOURCES, default=SOURCES)
     parser.add_argument("--sizes", type=int, nargs="+")
     parser.add_argument("--betas", type=float, nargs="+")
@@ -157,10 +159,10 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
     parser.add_argument("--query-batch-size", type=int, default=128)
     parser.add_argument("--write-epochs", type=int, default=1)
     parser.add_argument("--write-batch-size", type=int, default=16)
-    parser.add_argument("--smoke", action="store_true")
     if add_arguments is not None:
         add_arguments(parser)
     args = parser.parse_args()
+    directory = run_directory(args)
     sizes = sorted(set(args.sizes or ((8, 40, 80) if args.smoke else SIZES)))
     betas = sorted(set(args.betas or ((2.0, 20.0) if args.smoke else BETAS)))
     if (
@@ -185,7 +187,7 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
             parser.error(f"{method} has no softmax inverse temperature.")
         betas = [None]
 
-    results = args.run_dir / "recall"
+    results = directory / "recall"
     results.mkdir(parents=True, exist_ok=True)
     path = results / f"{method}_seed{args.seed}.csv"
     with NamedTemporaryFile(mode="w", dir=results, newline="", delete=False) as stream:
@@ -194,7 +196,7 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
             writer = csv.writer(stream)
             writer.writerow(FIELDS)
             for source in dict.fromkeys(args.sources):
-                pool = load_pattern_pool(source, args, args.run_dir, sizes[-1])
+                pool = load_pattern_pool(source, args, directory, sizes[-1])
                 for n in sizes:
                     patterns = pool[:n]
                     pool_hash = _fingerprint([patterns])

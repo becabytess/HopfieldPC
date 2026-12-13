@@ -6,12 +6,13 @@ import argparse
 import csv
 import math
 from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
 import plotly.graph_objects as go
 from plotly.colors import qualitative
 from plotly.subplots import make_subplots
+
+from .run_config import run_arguments, run_directory
 
 
 def _mean(records):
@@ -203,15 +204,16 @@ def plot(groups, settings, directory, threshold):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-dir", type=Path, required=True)
+    run_arguments(parser)
     parser.add_argument("--threshold", type=float, default=0.05)
     args = parser.parse_args()
+    directory = run_directory(args)
     if not math.isfinite(args.threshold) or not 0 < args.threshold <= 1:
         parser.error("--threshold must be in (0, 1]")
-    groups, settings = read_results(args.run_dir / "recall")
-    write_summary(args.run_dir / "capacity_summary.csv", groups, args.threshold)
-    plot(groups, settings, args.run_dir, args.threshold)
-    print(f"Wrote capacity summary and plots to {args.run_dir}")
+    groups, settings = read_results(directory / "recall")
+    write_summary(directory / "capacity_summary.csv", groups, args.threshold)
+    plot(groups, settings, directory, args.threshold)
+    print(f"Wrote capacity summary and plots to {directory}")
 
 
 if __name__ == "__main__":
