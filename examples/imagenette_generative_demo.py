@@ -45,25 +45,29 @@ Usage:
     python examples/imagenette_generative_demo.py --solvers epc --epc_eta 3e-5 --num_epochs 20 --eval_every 5 --track_regime 100
 
 
-Results (Colab T4 GPU, CUDA 12, JAX 0.11.1, image_size=64, upsample=bilinear, 20 epochs, seed=42)
---------------------------------------------------------------------------------------------------
-Comparison across solvers (1,006,083 parameters, 19 nodes):
+Results (Colab T4 GPU, ImageNette 64x64, upsample=bilinear, 20 epochs, n_trials=3, seeds 42/1042/2042)
+-----------------------------------------------------------------------------------------------------
+Multi-seed comparison across solvers (1,006,083 parameters, 19 nodes; Mean +/- SE):
 
-    solver    epc_eta  infer_steps  Ep 5 PSNR  Ep 10 PSNR  Ep 15 PSNR  Ep 20 PSNR  Ep 20 MSE  time
-    epc       3e-5     5            13.96 dB   14.68 dB    15.02 dB    15.22 dB    0.03010    500.9s
-    epc       3e-4     5            12.81 dB   13.74 dB    12.95 dB     9.37 dB    0.11549    510.5s  (unstable)
-    spc       0.1      20           12.38 dB   12.73 dB    11.69 dB    11.68 dB    0.06785   1220.2s
-    backprop  —        —            15.29 dB   15.85 dB    16.15 dB    16.32 dB    0.02332    179.8s
+    solver    infer_eta  infer_steps  PSNR (dB)        MSE                 train time
+    backprop  —          —            16.30 +/- 0.01   0.02345 +/- 0.00007  117.6 +/- 5.1s
+    epc       3e-5       5            15.20 +/- 0.02   0.03020 +/- 0.00017  433.2 +/- 5.1s
+    spc       0.1        20           11.29 +/- 0.21   0.07439 +/- 0.00351 1205.2 +/- 9.2s
 
-RegimeProbe findings:
+Paired t-tests vs backprop (n=3):
+- epc - backprop: -1.098 dB (t = -38.317, p = 0.0007)
+- spc - backprop: -5.004 dB (t = -25.191, p = 0.0016)
+
+Single-seed RegimeProbe comparison (seed=42, epc_eta=3e-4 vs 3e-5):
 - At epc_eta=3e-4 (the ResNet-18 CIFAR-10 default), init is stable (lambda_max=153.5,
   eta*lambda_max=0.046), but lambda_max jumps to 10,451 by epoch 2 (eta*lambda_max=3.14 > 2,
-  output-gradient reversal flagged) and reaches 65,786 by epoch 19, collapsing reconstructions.
+  output-gradient reversal flagged) and reaches 65,786 by epoch 19, collapsing reconstructions
+  (9.37 dB vs 13.74 dB peak at epoch 10).
 - Under the backprop control, lambda_max grows smoothly from 271 to 7,253 (10x smaller),
   confirming the 65,786 spike is driven by ePC's unstable relaxation.
 - Setting epc_eta=3e-5 (the demo default) keeps eta*lambda_max < 2 through all 20 epochs
   (lambda_max climbs 155.9 -> 29,920; reversal and instability never flagged), recovering
-  monotonic convergence to 15.22 dB PSNR (backprop-like regime at init: f_bar=0.00).
+  monotonic convergence across all 3 seeds (backprop-like regime at init: f_bar=0.00).
 """
 
 from __future__ import annotations
@@ -800,8 +804,10 @@ def main():
 
         psnr_vals = np.array([r["val_psnr_db"] for r in trials])
         mse_vals = np.array([r["val_mse"] for r in trials])
+        time_vals = np.array([r["train_time_sec"] for r in trials])
         psnr_stats = descriptive_stats(psnr_vals)
         mse_stats = descriptive_stats(mse_vals)
+        time_stats = descriptive_stats(time_vals)
 
         summary[solver_name] = {
             "n_trials": args.n_trials,
@@ -809,15 +815,27 @@ def main():
             "val_psnr_se": psnr_stats.se,
             "val_mse_mean": mse_stats.mean,
             "val_mse_se": mse_stats.se,
+            "train_time_mean": time_stats.mean,
+            "train_time_se": time_stats.se,
             "trials": trials,
         }
 
     print("\n=== Summary (Mean +/- SE) ===")
     for name, entry in summary.items():
+        if "train_time_mean" in entry:
+            time_str = (
+                f", time={entry['train_time_mean']:.1f} +/- "
+                f"{entry['train_time_se']:.1f}s"
+            )
+        else:
+            t_arr = np.array([r["train_time_sec"] for r in entry["trials"]])
+            t_s = descriptive_stats(t_arr)
+            time_str = f", time={t_s.mean:.1f} +/- {t_s.se:.1f}s"
         print(
             f"  {name:8s} (n={entry['n_trials']}): "
             f"PSNR={entry['val_psnr_mean']:.2f} +/- {entry['val_psnr_se']:.2f} dB, "
             f"MSE={entry['val_mse_mean']:.5f} +/- {entry['val_mse_se']:.5f}"
+            f"{time_str}"
         )
 
     if "backprop" in summary and summary["backprop"]["n_trials"] >= 2:
