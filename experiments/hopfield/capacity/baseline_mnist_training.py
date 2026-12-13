@@ -132,6 +132,9 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
 
     with log_path.open("x", encoding="utf-8") as log:
         for epoch in range(1, epochs + 1):
+            epoch_header = f"epoch={epoch}/{epochs}"
+            log.write(epoch_header + "\n")
+            log.flush()
             energy_sum = accuracy_sum = 0.0
             sample_count = 0
             log_details = epoch == 1 or epoch % 2 == 0
@@ -158,35 +161,40 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
                 endpoint = batch_index in (1, batch_total)
                 if not endpoint and batch_index % 100 != 0:
                     continue
-                prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{batch_total}"
+                batch_header = f"batch={batch_index}/{batch_total}"
                 validation_accuracy = measure_validation(params)
                 if not math.isfinite(validation_accuracy):
                     raise FloatingPointError(
                         f"Nonfinite validation accuracy at epoch {epoch}, batch {batch_index}"
                     )
                 print(
-                    f"{prefix} batch_energy={energy:.9g} "
+                    f"{epoch_header} {batch_header} batch_energy={energy:.9g} "
                     f"train_accuracy={accuracy_sum / sample_count:.2%} "
                     f"validation_accuracy={validation_accuracy:.2%}",
                     flush=True,
                 )
                 if log_details and endpoint:
-                    log.writelines(
-                        f"{prefix} inference_step={index + 1}/{config.infer_steps} "
-                        f"layer={layer} energy={layer_energies[layer_index][index]:.9g} "
-                        f"batch_accuracy={value:.9g}\n"
-                        for index, value in enumerate(batch_accuracy)
-                        for layer_index, layer in enumerate(LAYERS)
-                    )
+                    log.write(f"  {batch_header}\n")
+                    for index, value in enumerate(batch_accuracy):
+                        log.write(
+                            f"    inference_step={index + 1}/{config.infer_steps} "
+                            f"batch_accuracy={value:.9g}\n"
+                        )
+                        log.writelines(
+                            f"      layer={layer} energy={energies[index]:.9g}\n"
+                            for layer, energies in zip(
+                                LAYERS, layer_energies, strict=True
+                            )
+                        )
                     log.flush()
             summary = (
-                f"epoch={epoch}/{epochs} epoch_energy={energy_sum / sample_count:.9g} "
+                f"epoch_energy={energy_sum / sample_count:.9g} "
                 f"train_accuracy={accuracy_sum / sample_count:.9g} "
                 f"validation_accuracy={validation_accuracy:.9g}"
             )
-            log.write(summary + "\n")
+            log.write(f"  summary {summary}\n")
             log.flush()
-            print(summary, flush=True)
+            print(f"{epoch_header} {summary}", flush=True)
     return params
 
 
