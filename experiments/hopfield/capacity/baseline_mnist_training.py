@@ -8,6 +8,7 @@ import math
 from functools import partial
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import optax
 
@@ -25,6 +26,7 @@ from fabricpc.hopfield.benchmarks.frozen_energy import (
 )
 from fabricpc.training import evaluate
 from fabricpc.training.metrics import accuracy
+from fabricpc.training.trainer import build_clamps
 from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
 
 if __package__:
@@ -70,12 +72,39 @@ def evaluation_batches(data, batch_size):
         yield {"x": x[rows], "y": y[rows]}
 
 
+def make_validation_accuracy(data, structure, batch_size, key):
+    batches = tuple(
+        (jax.device_put(batch), jax.random.fold_in(key, index))
+        for index, batch in enumerate(evaluation_batches(data, batch_size))
+    )
+
+    @jax.jit
+    def batch_counts(params, batch, batch_key):
+        clamps = build_clamps(batch, structure, clamp_target=False)
+        initial = initialize_graph_state(
+            structure, batch["x"].shape[0], batch_key, clamps, params=params
+        )
+        settled = run_inference(params, initial, clamps, structure)
+        correct, weights = accuracy.fn(settled, batch, structure)
+        return jnp.stack((correct.sum(), weights.sum()))
+
+    def measure(params):
+        counts = jnp.stack(
+            [batch_counts(params, batch, batch_key) for batch, batch_key in batches]
+        ).sum(axis=0)
+        return float(counts[0] / counts[1])
+
+    return measure
+
+
 def train_encoder(data, validation, config, structure, epochs, seed, log_path):
     key = jax.random.PRNGKey(seed)
     params = initialize_params(structure, key)
     optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
     opt_state = optimizer.init(params)
-    validation_key = jax.random.fold_in(key, 10)
+    measure_validation = make_validation_accuracy(
+        validation, structure, config.batch_size, jax.random.fold_in(key, 10)
+    )
     key = jax.random.fold_in(key, 2)
     loader = PretrainingBatches(
         data, config.batch_size, np.random.SeedSequence([seed, 1])
@@ -126,8 +155,22 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
                 energy_sum += float(energy) * batch_size
                 accuracy_sum += float(batch_accuracy[-1]) * batch_size
                 sample_count += batch_size
-                if log_details and batch_index in (1, batch_total):
-                    prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{batch_total}"
+                endpoint = batch_index in (1, batch_total)
+                if not endpoint and batch_index % 100 != 0:
+                    continue
+                prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{batch_total}"
+                validation_accuracy = measure_validation(params)
+                if not math.isfinite(validation_accuracy):
+                    raise FloatingPointError(
+                        f"Nonfinite validation accuracy at epoch {epoch}, batch {batch_index}"
+                    )
+                print(
+                    f"{prefix} batch_energy={energy:.9g} "
+                    f"train_accuracy={accuracy_sum / sample_count:.2%} "
+                    f"validation_accuracy={validation_accuracy:.2%}",
+                    flush=True,
+                )
+                if log_details and endpoint:
                     log.writelines(
                         f"{prefix} inference_step={index + 1}/{config.infer_steps} "
                         f"layer={layer} energy={layer_energies[layer_index][index]:.9g} "
@@ -136,18 +179,6 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
                         for layer_index, layer in enumerate(LAYERS)
                     )
                     log.flush()
-            validation_accuracy = evaluate(
-                params,
-                structure,
-                evaluation_batches(validation, config.batch_size),
-                {},
-                jax.random.fold_in(validation_key, epoch),
-                metrics={"accuracy": accuracy},
-            )["accuracy"]
-            if not math.isfinite(validation_accuracy):
-                raise FloatingPointError(
-                    f"Nonfinite validation accuracy at epoch {epoch}"
-                )
             summary = (
                 f"epoch={epoch}/{epochs} epoch_energy={energy_sum / sample_count:.9g} "
                 f"train_accuracy={accuracy_sum / sample_count:.9g} "

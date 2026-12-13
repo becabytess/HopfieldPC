@@ -49,6 +49,11 @@ training energy, training accuracy, and validation accuracy. Training
 metrics use every sample, including those in the final partial batch.
 Validation accuracy uses the full validation split with free labels.
 
+The terminal shows progress at the first batch, every 100th batch, and
+the last batch of every epoch. Each update reports the current batch's
+energy, training accuracy so far in that epoch, and validation accuracy
+for the current model. The epoch summary uses the last validation score.
+
 Detailed batch lines cover the first and last batch of epoch 1 and every
 even-numbered epoch. Each line records one node's energy and the
 classifier accuracy from the same inference pass.
