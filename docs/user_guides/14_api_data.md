@@ -10,7 +10,7 @@ All data loaders are in `fabricpc.utils.data`.
 | `FashionMnistLoader` | Fashion-MNIST | 28x28x1 | 10 | `tfds` |
 | `Cifar10Loader` | CIFAR-10 | 32x32x3 | 10 | `tfds` |
 | `Cifar100Loader` | CIFAR-100 | 32x32x3 | 100 | `tfds` |
-| `ImageNetteLoader` | ImageNette | `image_size`x`image_size`x3 | 10 | `tfds` |
+| `ImageNetteLoader` | ImageNette | 64x64x3 (default) | 10 | `tfds` |
 | `CharDataLoader` | TinyShakespeare | — | vocab_size | `tfds` |
 | `BpeDataLoader` | TinyShakespeare (BPE) | — | 11711 (default) | `tfds` (includes `tokenizers`) |
 | `FewShotLoader` | Any TFDS dataset | varies | varies | `tfds` |
