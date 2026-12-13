@@ -59,8 +59,10 @@ def tuning_plan(config):
     ]
 
 
-def _study(config, train_data, validation_data):
-    ranges, stages = tuning_plan(config)
+def _study(config, train_data, validation_data, ranges=None):
+    defaults, stages = tuning_plan(config)
+    if ranges is None:
+        ranges = defaults
     base_config = asdict(config)
     # Plain FabricPC tuning does not use the placement of associative memory.
     base_config.pop("memory_layers")
@@ -178,11 +180,13 @@ def _rank(prior, measurements):
     )
 
 
-def tune_fabricpc(train_data, validation_data, config, output_dir):
+def tune_fabricpc(
+    train_data, validation_data, config, output_dir, *, ranges=None, log_progress=True
+):
     """Screen a grid and select the best finalist on paired validation seeds."""
     _validate_data(train_data)
     _validate_data(validation_data)
-    study = _study(config, train_data, validation_data)
+    study = _study(config, train_data, validation_data, ranges)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     cache = output_dir / "trial_cache"
@@ -247,10 +251,11 @@ def tune_fabricpc(train_data, validation_data, config, output_dir):
                     else outcome["reason"]
                 )
                 message = f"{stage['name']} | candidate {candidate + 1}/{len(candidates)} | seed {seed} | {result}"
-                with (output_dir / "tuning_progress.log").open(
-                    "a", encoding="utf-8"
-                ) as stream:
-                    stream.write(message + "\n")
+                if log_progress:
+                    with (output_dir / "tuning_progress.log").open(
+                        "a", encoding="utf-8"
+                    ) as stream:
+                        stream.write(message + "\n")
                 print(message, flush=True)
             measurements[candidate] = trials
         ranking = _rank(active, measurements)

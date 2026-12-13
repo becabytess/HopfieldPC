@@ -29,6 +29,7 @@ from fabricpc.core.types import (
 )
 from fabricpc.core.energy import graph_energy
 from fabricpc.graph_initialization.state_initializer import initialize_graph_state
+from fabricpc.training.metrics import default_metrics
 from fabricpc.training.trainer import (
     batch_size_of,
     build_clamps,
@@ -44,6 +45,8 @@ def run_inference_with_history(
     clamps: Dict[str, jnp.ndarray],
     structure: GraphStructure,
     collect_every: int = 1,
+    *,
+    accuracy_batch: Dict[str, jnp.ndarray] | None = None,
 ) -> Tuple[GraphState, List[Dict[str, Dict[str, jnp.ndarray]]]]:
     """Run inference and collect state history at specified intervals.
 
@@ -67,6 +70,11 @@ def run_inference_with_history(
             - state_history: List of dicts containing key metrics per step
     """
     state = initial_state
+    accuracy = (
+        None
+        if accuracy_batch is None
+        else default_metrics(structure, "pc")["accuracy"].fn
+    )
     segment_metrics = []
     for solver, n_steps in structure.config["inference"].segments():
         solver_cls = type(solver)
@@ -92,6 +100,9 @@ def run_inference_with_history(
                 }
                 for node_name, node_state in new_state.nodes.items()
             }
+            if accuracy is not None:
+                correct, count = accuracy(new_state, accuracy_batch, structure)
+                step_metrics["batch"] = {"accuracy": jnp.sum(correct) / jnp.sum(count)}
             return new_state, step_metrics
 
         state = solver_cls.begin_segment(params, state, clamps, structure)
@@ -272,6 +283,8 @@ def train_step_with_history(
     optimizer: optax.GradientTransformation,
     rng_key: jax.Array,
     collect_every: int = 1,
+    *,
+    collect_accuracy: bool = False,
 ) -> Tuple[
     GraphParams,
     optax.OptState,
@@ -297,6 +310,7 @@ def train_step_with_history(
         structure: Graph structure.
         optimizer: Optax optimizer.
         rng_key: JAX random key for state initialization.
+        collect_accuracy: Record classifier accuracy at each inference pass.
         collect_every: Collect history every N inference steps (note: currently
             ignored inside JIT; subsample after with unstack_inference_history).
 
@@ -322,7 +336,12 @@ def train_step_with_history(
 
     # Run inference WITH history collection (returns stacked metrics)
     final_state, stacked_history = run_inference_with_history(
-        params, init_state, clamps, structure, collect_every
+        params,
+        init_state,
+        clamps,
+        structure,
+        collect_every,
+        accuracy_batch=batch if collect_accuracy else None,
     )
 
     energy = graph_energy(final_state, structure) / denom

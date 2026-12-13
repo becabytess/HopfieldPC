@@ -1,0 +1,169 @@
+"""Train the tuned FabricPC encoder and log its per-step training metrics."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from functools import partial
+from pathlib import Path
+
+import jax
+import numpy as np
+import optax
+
+from fabricpc.core.inference import run_inference
+from fabricpc.graph_initialization import initialize_params
+from fabricpc.graph_initialization.state_initializer import initialize_graph_state
+from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json
+from fabricpc.hopfield.benchmarks.frozen_energy import (
+    BenchmarkConfig,
+    PretrainingBatches,
+    _batches,
+    _checkpoint,
+    _fingerprint,
+    build_graph,
+)
+from fabricpc.training import evaluate
+from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
+
+from .dataset_loader import dataset_arguments, load_dataset
+
+LAYERS = ("pixels", "hidden1", "hidden2", "class")
+
+
+def frozen_features(params, structure, data, seed, batch_size):
+    @jax.jit
+    def encode(x, key):
+        clamps = {"pixels": x}
+        initial = initialize_graph_state(
+            structure, x.shape[0], key, clamps, params=params
+        )
+        settled = run_inference(params, initial, clamps, structure)
+        return settled.nodes["hidden2"].z_latent
+
+    features = []
+    for index, rows in enumerate(_batches(np.arange(len(data[0])), batch_size)):
+        key = jax.random.fold_in(jax.random.PRNGKey(seed), index)
+        features.append(np.asarray(encode(data[0][rows], key)))
+    return np.concatenate(features)
+
+
+def train_encoder(data, config, structure, epochs, seed, log_path):
+    key = jax.random.PRNGKey(seed)
+    params = initialize_params(structure, key)
+    optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
+    opt_state = optimizer.init(params)
+    key = jax.random.fold_in(key, 2)
+    loader = PretrainingBatches(
+        data, config.batch_size, np.random.SeedSequence([seed, 1])
+    )
+    train_step = partial(
+        train_step_with_history,
+        structure=structure,
+        optimizer=optimizer,
+        collect_accuracy=True,
+    )
+
+    @jax.jit
+    def step(params, opt_state, batch, batch_key):
+        params, opt_state, _, _, history = train_step(
+            params, opt_state, batch, rng_key=batch_key
+        )
+        return (
+            params,
+            opt_state,
+            tuple(history[layer]["energy"] for layer in LAYERS),
+            history["batch"]["accuracy"],
+        )
+
+    with log_path.open("x", encoding="utf-8") as log:
+        for epoch in range(1, epochs + 1):
+            for batch_index, batch in enumerate(loader, start=1):
+                key, batch_key = jax.random.split(key)
+                params, opt_state, energies, accuracy = step(
+                    params, opt_state, batch, batch_key
+                )
+                energies, accuracy = jax.device_get((energies, accuracy))
+                if not np.isfinite(energies).all() or not np.isfinite(accuracy).all():
+                    raise FloatingPointError(
+                        f"Nonfinite metrics at epoch {epoch}, batch {batch_index}"
+                    )
+                prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{len(loader)}"
+                log.writelines(
+                    f"{prefix} inference_step={index + 1}/{config.infer_steps} "
+                    f"layer={layer} energy={energies[layer_index][index]:.9g} "
+                    f"batch_accuracy={value:.9g}\n"
+                    for index, value in enumerate(accuracy)
+                    for layer_index, layer in enumerate(LAYERS)
+                )
+                log.flush()
+            print(f"Epoch {epoch}/{epochs} complete", flush=True)
+    return params
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    dataset_arguments(parser)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--epochs", type=int, required=True)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    if args.epochs < 1 or args.seed < 0:
+        parser.error("--epochs must be positive and --seed must be nonnegative")
+
+    directory = args.run_dir
+    saved = json.loads((directory / "best_tuned_values.txt").read_text())
+    settings = saved["config"]
+    for field in ("seeds", "hidden_widths", "memory_layers"):
+        settings[field] = tuple(settings[field])
+    config = BenchmarkConfig(**settings)
+    datasets, split = load_dataset(
+        args.dataset, args.data_dir, smoke=config.smoke, download=not args.offline
+    )
+    if (saved["dataset"], saved["split_sha256"]) != (args.dataset, split):
+        raise ValueError(
+            "Saved tuning settings belong to a different dataset or split."
+        )
+    train = datasets["train"]
+    structure = build_graph(train[0].shape[1], train[1].shape[1], config)
+    params = train_encoder(
+        train, config, structure, args.epochs, args.seed, directory / "training_log.txt"
+    )
+    params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
+    features = frozen_features(params, structure, train, args.seed, config.batch_size)
+    if not np.isfinite(features).all():
+        raise FloatingPointError("Nonfinite encoder features.")
+    np.save(directory / "encoder_features.npy", features, allow_pickle=False)
+    test = datasets["test"]
+    scores = evaluate(
+        params,
+        structure,
+        (
+            {"x": test[0][rows], "y": test[1][rows]}
+            for rows in _batches(np.arange(len(test[0])), config.batch_size)
+        ),
+        {},
+        jax.random.fold_in(jax.random.PRNGKey(args.seed), 9),
+    )
+    report = {name: float(value) for name, value in scores.items()}
+    if not all(math.isfinite(value) for value in report.values()):
+        raise FloatingPointError("Nonfinite test metrics.")
+    _write_json(
+        directory / "encoder_manifest.json",
+        {
+            "dataset": args.dataset,
+            "split_sha256": split,
+            "checkpoint_sha256": checkpoint_hash,
+            "features_sha256": _fingerprint([features]),
+            "shape": list(features.shape),
+            "seed": args.seed,
+            "epochs": args.epochs,
+            "test": report,
+        },
+    )
+    print(f"Test accuracy {report['accuracy']:.2%}. Saved encoder to {directory}")
+
+
+if __name__ == "__main__":
+    main()
