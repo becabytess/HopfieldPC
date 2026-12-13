@@ -20,7 +20,7 @@ python experiments/hopfield/capacity/plot_capacity.py
 
 All stages use the full-run output directory defined in run_config.py.
 The default is outputs/hopfield_capacity/fashion_full. Baseline training
-uses 100 epochs by default. Set a new full-run output directory in
+uses 50 epochs by default. Set a new full-run output directory in
 run_config.py for a separate baseline training run.
 
 ## Dataset cache

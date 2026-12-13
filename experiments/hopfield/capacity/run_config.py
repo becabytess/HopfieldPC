@@ -5,7 +5,7 @@ from pathlib import Path
 OUTPUT_ROOT = Path(__file__).resolve().parents[3] / "outputs" / "hopfield_capacity"
 FULL_RUN_DIR = OUTPUT_ROOT / "fashion_full"
 SMOKE_RUN_DIR = OUTPUT_ROOT / "fashion_smoke"
-FULL_TRAINING_EPOCHS = 100
+FULL_TRAINING_EPOCHS = 50
 SMOKE_TRAINING_EPOCHS = 1
 
 
