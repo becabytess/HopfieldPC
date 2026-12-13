@@ -1,4 +1,4 @@
-"""Train the tuned FabricPC encoder and log its per-step training metrics."""
+"""Train the tuned FabricPC encoder and log epoch and inference metrics."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from fabricpc.hopfield.benchmarks.frozen_energy import (
     build_graph,
 )
 from fabricpc.training import evaluate
+from fabricpc.training.metrics import accuracy
 from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
 
 if __package__:
@@ -63,15 +64,23 @@ def frozen_features(params, structure, data, seed, batch_size):
     return np.concatenate(features)
 
 
-def train_encoder(data, config, structure, epochs, seed, log_path):
+def evaluation_batches(data, batch_size):
+    x, y = data
+    for rows in _batches(np.arange(len(x)), batch_size):
+        yield {"x": x[rows], "y": y[rows]}
+
+
+def train_encoder(data, validation, config, structure, epochs, seed, log_path):
     key = jax.random.PRNGKey(seed)
     params = initialize_params(structure, key)
     optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
     opt_state = optimizer.init(params)
+    validation_key = jax.random.fold_in(key, 10)
     key = jax.random.fold_in(key, 2)
     loader = PretrainingBatches(
         data, config.batch_size, np.random.SeedSequence([seed, 1])
     )
+    batch_total = len(loader)
     train_step = partial(
         train_step_with_history,
         structure=structure,
@@ -81,38 +90,72 @@ def train_encoder(data, config, structure, epochs, seed, log_path):
 
     @jax.jit
     def step(params, opt_state, batch, batch_key):
-        params, opt_state, _, _, history = train_step(
+        params, opt_state, energy, _, history = train_step(
             params, opt_state, batch, rng_key=batch_key
         )
         return (
             params,
             opt_state,
+            energy,
             tuple(history[layer]["energy"] for layer in LAYERS),
             history["batch"]["accuracy"],
         )
 
     with log_path.open("x", encoding="utf-8") as log:
         for epoch in range(1, epochs + 1):
+            energy_sum = accuracy_sum = 0.0
+            sample_count = 0
+            log_details = epoch == 1 or epoch % 2 == 0
             for batch_index, batch in enumerate(loader, start=1):
                 key, batch_key = jax.random.split(key)
-                params, opt_state, energies, accuracy = step(
+                params, opt_state, energy, layer_energies, batch_accuracy = step(
                     params, opt_state, batch, batch_key
                 )
-                energies, accuracy = jax.device_get((energies, accuracy))
-                if not np.isfinite(energies).all() or not np.isfinite(accuracy).all():
+                energy, layer_energies, batch_accuracy = jax.device_get(
+                    (energy, layer_energies, batch_accuracy)
+                )
+                if not (
+                    np.isfinite(energy)
+                    and np.isfinite(layer_energies).all()
+                    and np.isfinite(batch_accuracy).all()
+                ):
                     raise FloatingPointError(
                         f"Nonfinite metrics at epoch {epoch}, batch {batch_index}"
                     )
-                prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{len(loader)}"
-                log.writelines(
-                    f"{prefix} inference_step={index + 1}/{config.infer_steps} "
-                    f"layer={layer} energy={energies[layer_index][index]:.9g} "
-                    f"batch_accuracy={value:.9g}\n"
-                    for index, value in enumerate(accuracy)
-                    for layer_index, layer in enumerate(LAYERS)
+                batch_size = len(batch["x"])
+                energy_sum += float(energy) * batch_size
+                accuracy_sum += float(batch_accuracy[-1]) * batch_size
+                sample_count += batch_size
+                if log_details and batch_index in (1, batch_total):
+                    prefix = f"epoch={epoch}/{epochs} batch={batch_index}/{batch_total}"
+                    log.writelines(
+                        f"{prefix} inference_step={index + 1}/{config.infer_steps} "
+                        f"layer={layer} energy={layer_energies[layer_index][index]:.9g} "
+                        f"batch_accuracy={value:.9g}\n"
+                        for index, value in enumerate(batch_accuracy)
+                        for layer_index, layer in enumerate(LAYERS)
+                    )
+                    log.flush()
+            validation_accuracy = evaluate(
+                params,
+                structure,
+                evaluation_batches(validation, config.batch_size),
+                {},
+                jax.random.fold_in(validation_key, epoch),
+                metrics={"accuracy": accuracy},
+            )["accuracy"]
+            if not math.isfinite(validation_accuracy):
+                raise FloatingPointError(
+                    f"Nonfinite validation accuracy at epoch {epoch}"
                 )
-                log.flush()
-            print(f"Epoch {epoch}/{epochs} complete", flush=True)
+            summary = (
+                f"epoch={epoch}/{epochs} epoch_energy={energy_sum / sample_count:.9g} "
+                f"train_accuracy={accuracy_sum / sample_count:.9g} "
+                f"validation_accuracy={validation_accuracy:.9g}"
+            )
+            log.write(summary + "\n")
+            log.flush()
+            print(summary, flush=True)
     return params
 
 
@@ -147,7 +190,13 @@ def main():
     train = datasets["train"]
     structure = build_graph(train[0].shape[1], train[1].shape[1], config)
     params = train_encoder(
-        train, config, structure, epochs, args.seed, directory / "training_log.txt"
+        train,
+        datasets["validation"],
+        config,
+        structure,
+        epochs,
+        args.seed,
+        directory / "training_log.txt",
     )
     params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
     features = frozen_features(params, structure, train, args.seed, config.batch_size)
@@ -158,10 +207,7 @@ def main():
     scores = evaluate(
         params,
         structure,
-        (
-            {"x": test[0][rows], "y": test[1][rows]}
-            for rows in _batches(np.arange(len(test[0])), config.batch_size)
-        ),
+        evaluation_batches(test, config.batch_size),
         {},
         jax.random.fold_in(jax.random.PRNGKey(args.seed), 9),
     )

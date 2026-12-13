@@ -44,9 +44,14 @@ Fashion-MNIST uses a fixed, stratified 55,000/5,000 split from the official
 training data and the separate 10,000-image official test set. The tuner
 writes the chosen config and split fingerprint to best_tuned_values.txt.
 The trainer writes training_log.txt and exports frozen hidden2 features for
-the training split. The log contains one row per epoch, batch, inference
-pass, and graph node. Energy is the batch mean for that node. Accuracy
-comes from the classifier predictions computed on the same pass.
+the training split. Every epoch ends with a summary line giving mean
+training energy, training accuracy, and validation accuracy. Training
+metrics use every sample, including those in the final partial batch.
+Validation accuracy uses the full validation split with free labels.
+
+Detailed batch lines cover the first and last batch of epoch 1 and every
+even-numbered epoch. Each line records one node's energy and the
+classifier accuracy from the same inference pass.
 
 ## Recall protocol
 
