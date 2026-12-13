@@ -27,7 +27,7 @@ from fabricpc.hopfield.benchmarks.frozen_energy import (
 from fabricpc.training import evaluate
 from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
 
-from .dataset_loader import dataset_arguments, load_dataset
+from .data_loader import dataset_arguments, load_dataset
 
 LAYERS = ("pixels", "hidden1", "hidden2", "class")
 
@@ -119,7 +119,7 @@ def main():
         settings[field] = tuple(settings[field])
     config = BenchmarkConfig(**settings)
     datasets, split = load_dataset(
-        args.dataset, args.data_dir, smoke=config.smoke, download=not args.offline
+        args.dataset, smoke=config.smoke, download=not args.offline
     )
     if (saved["dataset"], saved["split_sha256"]) != (args.dataset, split):
         raise ValueError(

@@ -7,7 +7,7 @@ Install the repository and the report's plotting dependency in your environment.
 ```bash
 python -m pip install -e . plotly
 run_dir=outputs/hopfield_capacity/fashion
-python -m experiments.hopfield.capacity.dataset_loader --dataset fashion-mnist
+python -m experiments.hopfield.capacity.data_loader
 python -m experiments.hopfield.capacity.tune_fabricpc --run-dir "$run_dir"
 python -m experiments.hopfield.capacity.baseline_mnist_training --run-dir "$run_dir" --epochs 100
 
@@ -19,15 +19,15 @@ python -m experiments.hopfield.capacity.plot_capacity --run-dir "$run_dir"
 
 ## Dataset cache
 
-The default cache is under the repository's ignored data directory. Set
-HOPFIELD_DATA_DIR or pass --data-dir to the loader, tuner, and trainer to
-select the same cache root. Each registered dataset has its own cache
-subdirectory. The loader verifies SHA-256 digests locally, downloads each
-missing or invalid file from the declared mirrors, and verifies the download
-before publishing it to the cache. Use --offline to require a verified
-local cache or --all on the loader to prepare every registered dataset.
+The loader, tuner, and trainer read DATASET_ROOT from data_loader.py.
+By default it points to the repository's ignored data directory, with
+one subdirectory per dataset. Running the loader prepares every registered
+dataset. It verifies existing files by SHA-256, creates missing cache
+directories, and downloads missing or invalid files from the declared
+mirrors. Use --offline to require valid cached files or --dataset to
+prepare a single registered dataset.
 
-Register new datasets in the DATASETS mapping in dataset_loader.py. Supply
+Register new datasets in the DATASETS mapping in data_loader.py. Supply
 mirror base URLs, filenames with SHA-256 digests, dataset sizes, class count,
 and the per-class validation count. Datasets using the standard MNIST IDX
 layout share the built-in reader. For a different file layout, supply a

@@ -6,7 +6,6 @@ import argparse
 import gzip
 import hashlib
 import json
-import os
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -48,21 +47,23 @@ DATASETS = {
         },
     ),
 }
-DEFAULT_CACHE = Path(os.environ.get("HOPFIELD_DATA_DIR", "data"))
+DATASET_ROOT = Path(__file__).resolve().parents[3] / "data"
+DEFAULT_DATASET = "fashion-mnist"
 SPLIT_SEED = 2025
 
 
-def ensure_dataset(name: str, cache: Path, *, download: bool = True) -> Path:
+def ensure_dataset(name: str, *, download: bool = True) -> Path:
     """Validate every local file and fetch any missing or invalid file."""
     spec = DATASETS[name]
-    directory = cache / name
+    directory = DATASET_ROOT / name
     for filename, expected in spec.files.items():
         path = directory / filename
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
         if not download:
             raise ValueError(
-                f"Missing or invalid dataset file {path}. Run dataset_loader."
+                f"Missing or invalid dataset file {path}. "
+                "Run python -m experiments.hopfield.capacity.data_loader."
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         errors = []
@@ -119,10 +120,10 @@ def _stratified(labels, classes, count, seed):
     )
 
 
-def load_dataset(name, cache, *, smoke=False, download=True):
+def load_dataset(name, *, smoke=False, download=True):
     """Return train/validation/test arrays and a reproducible split fingerprint."""
     spec = DATASETS[name]
-    directory = ensure_dataset(name, cache, download=download)
+    directory = ensure_dataset(name, download=download)
     read_split = spec.read_split or _read_split
     images, labels = read_split(directory, "train", spec.train_count, spec.image_shape)
     test_images, test_labels = read_split(
@@ -155,9 +156,8 @@ def load_dataset(name, cache, *, smoke=False, download=True):
     return datasets, fingerprint.hexdigest()
 
 
-def dataset_arguments(parser):
-    parser.add_argument("--dataset", choices=DATASETS, default="fashion-mnist")
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_CACHE)
+def dataset_arguments(parser, *, default=DEFAULT_DATASET):
+    parser.add_argument("--dataset", choices=DATASETS, default=default)
     parser.add_argument(
         "--offline", action="store_true", help="Use verified cached files."
     )
@@ -165,13 +165,10 @@ def dataset_arguments(parser):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    dataset_arguments(parser)
-    parser.add_argument(
-        "--all", action="store_true", help="Verify every registered dataset."
-    )
+    dataset_arguments(parser, default=None)
     args = parser.parse_args()
-    for name in DATASETS if args.all else (args.dataset,):
-        path = ensure_dataset(name, args.data_dir, download=not args.offline)
+    for name in DATASETS if args.dataset is None else (args.dataset,):
+        path = ensure_dataset(name, download=not args.offline)
         print(f"{name}: verified {path}")
 
 

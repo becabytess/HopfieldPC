@@ -9,7 +9,7 @@ from pathlib import Path
 from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json, tune_fabricpc
 from fabricpc.hopfield.benchmarks.frozen_energy import BenchmarkConfig
 
-from .dataset_loader import dataset_arguments, load_dataset
+from .data_loader import dataset_arguments, load_dataset
 from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 
 
@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     datasets, fingerprint = load_dataset(
-        args.dataset, args.data_dir, smoke=args.smoke, download=not args.offline
+        args.dataset, smoke=args.smoke, download=not args.offline
     )
     config = BenchmarkConfig(
         seeds=(0,) if args.smoke else (0, 1, 2, 3),
