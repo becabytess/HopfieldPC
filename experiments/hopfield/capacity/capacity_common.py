@@ -17,7 +17,10 @@ import numpy as np
 from fabricpc.hopfield import multi_step_retrieve
 from fabricpc.hopfield.benchmarks.frozen_energy import _fingerprint
 
-from .run_config import run_arguments, run_directory
+if __package__:
+    from .run_config import run_arguments, run_directory
+else:
+    from run_config import run_arguments, run_directory
 
 SIZES = (16, 40, 64, 256, 1000, 10_000, 55_000)
 BETAS = (2.0, 10.0, 20.0, 50.0, 100.0)

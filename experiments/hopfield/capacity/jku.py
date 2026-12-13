@@ -11,7 +11,10 @@ from fabricpc.core.inference import InferenceSGD
 from fabricpc.core.topology import Edge
 from fabricpc.nodes import IdentityNode, JKUHopfieldLinear
 
-from .capacity_common import run, softmax_reader, write_batches
+if __package__:
+    from .capacity_common import run, softmax_reader, write_batches
+else:
+    from capacity_common import run, softmax_reader, write_batches
 
 
 def fit_frozen(patterns, beta, args):

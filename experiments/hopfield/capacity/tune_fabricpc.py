@@ -8,9 +8,14 @@ from dataclasses import asdict
 from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json, tune_fabricpc
 from fabricpc.hopfield.benchmarks.frozen_energy import BenchmarkConfig
 
-from .data_loader import dataset_arguments, load_dataset
-from .run_config import run_arguments, run_directory
-from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
+if __package__:
+    from .data_loader import dataset_arguments, load_dataset
+    from .run_config import run_arguments, run_directory
+    from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
+else:
+    from data_loader import dataset_arguments, load_dataset
+    from run_config import run_arguments, run_directory
+    from tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 
 
 def main():

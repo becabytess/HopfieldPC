@@ -1,6 +1,9 @@
 """Score the corrupted latent directly with the FabricPC memory disabled."""
 
-from .capacity_common import run
+if __package__:
+    from .capacity_common import run
+else:
+    from capacity_common import run
 
 
 def fit(_patterns, _beta, _args):

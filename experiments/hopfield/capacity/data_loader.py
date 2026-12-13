@@ -63,7 +63,7 @@ def ensure_dataset(name: str, *, download: bool = True) -> Path:
         if not download:
             raise ValueError(
                 f"Missing or invalid dataset file {path}. "
-                "Run python -m experiments.hopfield.capacity.data_loader."
+                "Run python experiments/hopfield/capacity/data_loader.py."
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         errors = []

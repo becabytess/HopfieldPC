@@ -4,7 +4,10 @@ from functools import partial
 
 from fabricpc.hopfield import initialize_hopfield_ema, update_hopfield_ema
 
-from .capacity_common import run_adaptive
+if __package__:
+    from .capacity_common import run_adaptive
+else:
+    from capacity_common import run_adaptive
 
 
 def main():

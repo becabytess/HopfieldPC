@@ -14,7 +14,10 @@ from fabricpc.graph_initialization.state_initializer import initialize_graph_sta
 from fabricpc.nodes import IdentityNode, StorkeyHopfield
 from fabricpc.training.trainer import make_train_step
 
-from .capacity_common import run, write_batches
+if __package__:
+    from .capacity_common import run, write_batches
+else:
+    from capacity_common import run, write_batches
 
 
 def fit(patterns, _beta, args):

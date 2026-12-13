@@ -26,13 +26,22 @@ from fabricpc.hopfield.benchmarks.frozen_energy import (
 from fabricpc.training import evaluate
 from fabricpc.utils.dashboarding.inference_tracking import train_step_with_history
 
-from .data_loader import dataset_arguments, load_dataset
-from .run_config import (
-    FULL_TRAINING_EPOCHS,
-    SMOKE_TRAINING_EPOCHS,
-    run_arguments,
-    run_directory,
-)
+if __package__:
+    from .data_loader import dataset_arguments, load_dataset
+    from .run_config import (
+        FULL_TRAINING_EPOCHS,
+        SMOKE_TRAINING_EPOCHS,
+        run_arguments,
+        run_directory,
+    )
+else:
+    from data_loader import dataset_arguments, load_dataset
+    from run_config import (
+        FULL_TRAINING_EPOCHS,
+        SMOKE_TRAINING_EPOCHS,
+        run_arguments,
+        run_directory,
+    )
 
 LAYERS = ("pixels", "hidden1", "hidden2", "class")
 

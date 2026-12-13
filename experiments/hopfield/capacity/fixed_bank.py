@@ -1,6 +1,9 @@
 """Measure the modern Hopfield reader with clean frozen patterns."""
 
-from .capacity_common import run, softmax_reader
+if __package__:
+    from .capacity_common import run, softmax_reader
+else:
+    from capacity_common import run, softmax_reader
 
 
 def fit(patterns, beta, _args):

@@ -6,14 +6,14 @@ Install the repository and the report's plotting dependency in your environment.
 
 ```bash
 python -m pip install -e . plotly
-python -m experiments.hopfield.capacity.data_loader
-python -m experiments.hopfield.capacity.tune_fabricpc
-python -m experiments.hopfield.capacity.baseline_mnist_training
+python experiments/hopfield/capacity/data_loader.py
+python experiments/hopfield/capacity/tune_fabricpc.py
+python experiments/hopfield/capacity/baseline_mnist_training.py
 
 for method in fabricpc_control fixed_bank jku storkey ema momentum kalman hybrid; do
-    python -m "experiments.hopfield.capacity.$method"
+    python "experiments/hopfield/capacity/$method.py"
 done
-python -m experiments.hopfield.capacity.plot_capacity
+python experiments/hopfield/capacity/plot_capacity.py
 ```
 
 ## Run settings
@@ -76,8 +76,8 @@ sampled N with error strictly below the chosen threshold, 5% by default.
 A blank value indicates that every tested N missed the cutoff. A passing
 55,000 is the largest tested size.
 
-For a quick check, run the same commands with --smoke after each tuning,
-training, recall, and plotting module. The loader command needs no flags.
+For a quick check, add --smoke to each tuning, training, recall, and
+plotting command. The loader command needs no flags.
 Smoke mode uses outputs/hopfield_capacity/fashion_smoke, one training
 epoch, and 80 training examples. Use --help on any runner to inspect its
 options.

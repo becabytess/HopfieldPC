@@ -12,7 +12,10 @@ import plotly.graph_objects as go
 from plotly.colors import qualitative
 from plotly.subplots import make_subplots
 
-from .run_config import run_arguments, run_directory
+if __package__:
+    from .run_config import run_arguments, run_directory
+else:
+    from run_config import run_arguments, run_directory
 
 
 def _mean(records):
