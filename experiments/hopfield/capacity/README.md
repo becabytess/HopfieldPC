@@ -47,18 +47,18 @@ The trainer writes training_log.txt and exports frozen hidden2 features for
 the training split. Every epoch ends with a summary line giving mean
 training energy, training accuracy, and validation accuracy. Training
 metrics use every sample, including those in the final partial batch.
-Validation accuracy uses the full validation split with free labels.
+Validation runs once per epoch on the full validation split with free labels.
 
 The terminal shows progress at the first batch, every 100th batch, and
-the last batch of every epoch. Each update reports the current batch's
-energy, training accuracy so far in that epoch, and validation accuracy
-for the current model. The epoch summary uses the last validation score.
+the last batch of every epoch. Each update reports the energy and
+training accuracy of that batch at its final inference step.
 
 The saved log has one header per epoch. Detailed entries under it cover
 the first and last batch of epoch 1 and every even-numbered epoch. Each
-batch header contains inference-step headers, each with the classifier
-accuracy followed by one energy line per node. An indented summary
-closes each epoch.
+batch header contains inference-step headers with one energy line per
+node. After the last inference step, a batch summary gives the final
+batch energy and training accuracy. An indented summary closes each
+epoch.
 
 ## Recall protocol
 

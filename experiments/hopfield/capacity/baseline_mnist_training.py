@@ -114,20 +114,20 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
         train_step_with_history,
         structure=structure,
         optimizer=optimizer,
-        collect_accuracy=True,
     )
 
     @jax.jit
     def step(params, opt_state, batch, batch_key):
-        params, opt_state, energy, _, history = train_step(
+        params, opt_state, energy, settled, history = train_step(
             params, opt_state, batch, rng_key=batch_key
         )
+        correct, weights = accuracy.fn(settled, batch, structure)
         return (
             params,
             opt_state,
             energy,
             tuple(history[layer]["energy"] for layer in LAYERS),
-            history["batch"]["accuracy"],
+            correct.sum() / weights.sum(),
         )
 
     with log_path.open("x", encoding="utf-8") as log:
@@ -149,36 +149,28 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
                 if not (
                     np.isfinite(energy)
                     and np.isfinite(layer_energies).all()
-                    and np.isfinite(batch_accuracy).all()
+                    and np.isfinite(batch_accuracy)
                 ):
                     raise FloatingPointError(
                         f"Nonfinite metrics at epoch {epoch}, batch {batch_index}"
                     )
                 batch_size = len(batch["x"])
                 energy_sum += float(energy) * batch_size
-                accuracy_sum += float(batch_accuracy[-1]) * batch_size
+                accuracy_sum += float(batch_accuracy) * batch_size
                 sample_count += batch_size
                 endpoint = batch_index in (1, batch_total)
                 if not endpoint and batch_index % 100 != 0:
                     continue
                 batch_header = f"batch={batch_index}/{batch_total}"
-                validation_accuracy = measure_validation(params)
-                if not math.isfinite(validation_accuracy):
-                    raise FloatingPointError(
-                        f"Nonfinite validation accuracy at epoch {epoch}, batch {batch_index}"
-                    )
-                print(
-                    f"{epoch_header} {batch_header} batch_energy={energy:.9g} "
-                    f"train_accuracy={accuracy_sum / sample_count:.2%} "
-                    f"validation_accuracy={validation_accuracy:.2%}",
-                    flush=True,
+                batch_metrics = (
+                    f"batch_energy={energy:.9g} train_accuracy={batch_accuracy:.9g}"
                 )
+                print(f"{epoch_header} {batch_header} {batch_metrics}", flush=True)
                 if log_details and endpoint:
                     log.write(f"  {batch_header}\n")
-                    for index, value in enumerate(batch_accuracy):
+                    for index in range(config.infer_steps):
                         log.write(
-                            f"    inference_step={index + 1}/{config.infer_steps} "
-                            f"batch_accuracy={value:.9g}\n"
+                            f"    inference_step={index + 1}/{config.infer_steps}\n"
                         )
                         log.writelines(
                             f"      layer={layer} energy={energies[index]:.9g}\n"
@@ -186,7 +178,13 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
                                 LAYERS, layer_energies, strict=True
                             )
                         )
+                    log.write(f"    {batch_metrics}\n")
                     log.flush()
+            validation_accuracy = measure_validation(params)
+            if not math.isfinite(validation_accuracy):
+                raise FloatingPointError(
+                    f"Nonfinite validation accuracy at epoch {epoch}"
+                )
             summary = (
                 f"epoch_energy={energy_sum / sample_count:.9g} "
                 f"train_accuracy={accuracy_sum / sample_count:.9g} "
