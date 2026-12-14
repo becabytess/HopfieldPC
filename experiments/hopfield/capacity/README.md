@@ -43,7 +43,9 @@ labels for the train and t10k splits.
 Fashion-MNIST uses a fixed, stratified 55,000/5,000 split from the official
 training data and the separate 10,000-image official test set. The tuner
 writes the chosen config and split fingerprint to best_tuned_values.txt.
-The trainer appends to training_log.txt and creates it on the first run.
+The trainer appends to baselin_training_log.txt and creates it on the first
+run. To carry over an older training_log.txt, rename it to
+baselin_training_log.txt before starting the trainer.
 Each launch adds a timestamped header and starts from epoch 1 with freshly
 initialized weights. The trainer exports frozen hidden2 features for the
 training split. Every epoch ends with a summary line giving mean
@@ -51,9 +53,10 @@ training energy, training accuracy, and validation accuracy. Training
 metrics use every sample, including those in the final partial batch.
 Validation runs once per epoch on the full validation split with free labels.
 
-The terminal shows progress at the first batch, every 100th batch, and
-the last batch of every epoch. Each update reports the energy and
-training accuracy of that batch at its final inference step.
+The terminal prints each epoch header once. Indented progress lines cover
+the first batch, every 100th batch, and the last batch of each epoch.
+Each update reports the energy and training accuracy of that batch
+at its final inference step.
 
 The saved log has one header per epoch. Detailed entries under it cover
 the first and last batch of epoch 1 and every even-numbered epoch. Each

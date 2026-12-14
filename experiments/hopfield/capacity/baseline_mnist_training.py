@@ -153,6 +153,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         epoch_header = f"epoch={epoch}/{epochs}"
         log.write(epoch_header + "\n")
         log.flush()
+        print(epoch_header, flush=True)
         energy_sum = accuracy_sum = 0.0
         sample_count = 0
         log_details = epoch == 1 or epoch % 2 == 0
@@ -183,7 +184,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
             batch_metrics = (
                 f"batch_energy={energy:.9g} train_accuracy={batch_accuracy:.9g}"
             )
-            print(f"{epoch_header} {batch_header} {batch_metrics}", flush=True)
+            print(f"  {batch_header} {batch_metrics}", flush=True)
             if log_details and endpoint:
                 log.write(f"  {batch_header}\n")
                 for index in range(config.infer_steps):
@@ -204,7 +205,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         )
         log.write(f"  summary {summary}\n")
         log.flush()
-        print(f"{epoch_header} {summary}", flush=True)
+        print(f"  summary {summary}", flush=True)
     return params
 
 
@@ -238,7 +239,7 @@ def main():
         )
     train = datasets["train"]
     structure = build_graph(train[0].shape[1], train[1].shape[1], config)
-    with (directory / "training_log.txt").open("a", encoding="utf-8") as log:
+    with (directory / "baselin_training_log.txt").open("a", encoding="utf-8") as log:
         lock_training_log(log)
         if log.tell():
             log.write("\n")
