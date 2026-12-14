@@ -44,8 +44,10 @@ def main():
     if args.smoke:
         options.append("--smoke")
     for script in (*METHODS, "plot_capacity"):
+        read_steps = ["--retrieval-steps", "1"] if script == "jku" else []
         subprocess.run(
-            [sys.executable, str(scripts / f"{script}.py"), *options], check=True
+            [sys.executable, str(scripts / f"{script}.py"), *options, *read_steps],
+            check=True,
         )
 
 

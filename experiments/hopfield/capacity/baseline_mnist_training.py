@@ -57,7 +57,7 @@ else:
 LAYERS = ("pixels", "hidden1", "hidden2", "class")
 
 
-def frozen_features(params, structure, data, seed, batch_size):
+def frozen_features(params, structure, data, seed, batch_size, *, layer="hidden2"):
     @jax.jit
     def encode(x, key):
         clamps = {"pixels": x}
@@ -65,7 +65,7 @@ def frozen_features(params, structure, data, seed, batch_size):
             structure, x.shape[0], key, clamps, params=params
         )
         settled = run_inference(params, initial, clamps, structure)
-        return settled.nodes["hidden2"].z_latent
+        return settled.nodes[layer].z_latent
 
     features = []
     for index, rows in enumerate(_batches(np.arange(len(data[0])), batch_size)):

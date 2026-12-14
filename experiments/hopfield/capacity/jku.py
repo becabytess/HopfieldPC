@@ -21,7 +21,7 @@ def fit_frozen(patterns, beta, args):
     return softmax_reader(patterns, beta, steps=args.retrieval_steps)
 
 
-def fit_trained(patterns, beta, args):
+def train_table(patterns, beta, steps, args):
     count, width = patterns.shape
     source = IdentityNode(shape=(width,), name="cue")
     layer = JKUHopfieldLinear(
@@ -29,7 +29,7 @@ def fit_trained(patterns, beta, args):
         name="memory",
         num_patterns=count,
         beta=beta,
-        retrieval_steps=args.retrieval_steps,
+        retrieval_steps=steps,
         hopfield_strength=0.25,
     )
     structure = graph(
@@ -53,19 +53,19 @@ def fit_trained(patterns, beta, args):
     state = optimizer.init(table)
     for noisy, _ in write_batches(patterns, args):
         table, state = step(table, state, noisy)
+    return table
+
+
+def fit_trained(patterns, beta, args):
+    table = train_table(patterns, beta, args.retrieval_steps, args)
     return softmax_reader(table, beta, steps=args.retrieval_steps)
 
 
-def add_arguments(parser):
-    parser.add_argument("--retrieval-steps", type=int, default=1)
+JKU_READERS = {"frozen": (fit_frozen, False), "trained": (fit_trained, True)}
 
 
 def main():
-    run(
-        "jku",
-        {"frozen": (fit_frozen, False), "trained": (fit_trained, True)},
-        add_arguments=add_arguments,
-    )
+    run("jku", JKU_READERS, retrieval_sweep=True)
 
 
 if __name__ == "__main__":

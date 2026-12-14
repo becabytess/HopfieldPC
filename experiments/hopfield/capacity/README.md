@@ -180,8 +180,7 @@ N counts the distinct target examples presented to each arm:
 Each trained arm defaults to one pass over the write examples. The two
 PC recall layers use 20 inference steps. The write noise is independent
 of the scoring noise. The capacity sweep operates on the selected target
-examples and fits an independent reader at each setting. The 40-prototype models are
-separate classifier experiments.
+examples. The 40-prototype models are separate classifier experiments.
 
 A query counts as a successful retrieval when the recall's nearest
 clean target by cosine similarity has the original pattern ID and its
@@ -206,3 +205,50 @@ check, add --smoke to tuning, baseline training, and run_capacity.py.
 The loader command needs no flags. Smoke mode uses
 outputs/hopfield_capacity/fashion_smoke, two classifier training epochs,
 and 80 training examples.
+
+
+## JKU beta and retrieval-pass sweeps
+
+Run each JKU placement independently after the baseline has exported its
+encoder features. These commands use the configured dataset cache and output
+directory.
+
+```bash
+python experiments/hopfield/capacity/jku_readout_capacity.py
+python experiments/hopfield/capacity/jku_hidden_state_attractor_capacity.py
+```
+
+Each command crosses beta values 2, 10, 20, 50, and 100 with 1, 2, and 3
+retrieval passes at every N, on random patterns and on encoder features.
+Each pass feeds the recalled vector back as the next query. These are
+Hopfield reads. The classifier's PC solver has its own inference budget.
+Use --betas and --retrieval-steps to select a different grid.
+
+Readout tests hidden2 at d = 64. Hidden-state attractor tests hidden1 at
+d = 256 and hidden2 at d = 64 as two layer-level capacity measurements.
+The default widths come from the baseline checkpoint. Both placements use
+the same baseline hidden2 features. When needed, the attractor script
+exports hidden1 features directly from the saved baseline checkpoint,
+with class labels free during inference.
+
+At each source and N, each layer compares a clean frozen table and a
+locally trained table. The trained table is fitted once with write beta 20
+and one write retrieval pass, by default. The read sweep holds each table
+fixed so changing beta or the number of passes changes the reader alone.
+Use --write-beta and --write-retrieval-steps to change the write protocol.
+The raw CSV records those write settings.
+
+Results are stored under outputs/hopfield_capacity/fashion_full/jku_capacity
+in readout/hidden2, hidden_state_attractor/hidden1, and
+hidden_state_attractor/hidden2. Each folder contains per-query results
+under recall, capacity_curves.csv, capacity_summary.csv, and four HTML
+plots. error_by_capacity.html shows error against N, and
+error_by_separation.html shows error against separation. error_by_beta.html
+and error_by_retrieval_steps.html show the read sweeps with an N dropdown
+when multiple settings are available. The capacity summary reports the
+largest passing N separately for every beta and number of passes.
+
+The combined run_capacity.py comparison uses one JKU read pass and fits
+the trained table at each beta. Add
+--smoke to either independent command for a small sweep under
+outputs/hopfield_capacity/fashion_smoke/jku_capacity.

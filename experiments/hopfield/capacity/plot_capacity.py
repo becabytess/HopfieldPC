@@ -43,10 +43,19 @@ def read_results(directory, cosine_tolerance, *, seed=None):
                     raise ValueError(
                         f"Incompatible patterns or queries in {path} at N={n}."
                     )
-                group = (row["method"], row["variant"], source, row["beta"])
-                protocol = tuple(
-                    row[name]
-                    for name in ("write_epochs", "write_batch_size", "retrieval_steps")
+                beta = row["beta"]
+                has_retrieval = beta != "N/A"
+                passes = row["retrieval_steps"] if has_retrieval else "N/A"
+                group = (row["method"], row["variant"], source, beta, passes)
+                pc_steps = row.get(
+                    "inference_steps", "0" if has_retrieval else row["retrieval_steps"]
+                )
+                protocol = (
+                    row["write_epochs"],
+                    row["write_batch_size"],
+                    pc_steps,
+                    row.get("write_beta", ""),
+                    row.get("write_retrieval_steps", ""),
                 )
                 if write_protocols.setdefault(group, protocol) != protocol:
                     raise ValueError(f"Incompatible method settings in {path}.")
@@ -74,6 +83,7 @@ def write_summary(path, groups, settings, threshold, cosine_tolerance):
                 "variant",
                 "source",
                 "beta",
+                "retrieval_steps",
                 "largest_n_below_threshold",
                 "error_rate_at_largest_n",
                 "queries_at_largest_n",
@@ -112,6 +122,7 @@ def write_curves(path, groups, settings, cosine_tolerance):
                 "variant",
                 "source",
                 "beta",
+                "retrieval_steps",
                 "n",
                 "queries",
                 "retrieval_error",
@@ -139,8 +150,9 @@ def write_curves(path, groups, settings, cosine_tolerance):
 
 
 def _label(group):
-    method, variant, _, beta = group
-    return f"{method} {variant} · β={beta}"
+    method, variant, _, beta, passes = group
+    label = f"{method} {variant} · β={beta}"
+    return label if passes == "N/A" else f"{label} · passes={passes}"
 
 
 def _bin_errors(groups, source, n):
@@ -165,6 +177,90 @@ def _bin_errors(groups, source, n):
             y.append(misses[mask].mean())
             counts.append(mask.sum())
         yield group, x, y, counts
+
+
+def _add_n_selector(figure, trace_sizes):
+    values = sorted(set(trace_sizes))
+    if not values:
+        return
+    largest = values[-1]
+    for trace, n in zip(figure.data, trace_sizes, strict=True):
+        trace.visible = n == largest
+    figure.update_layout(
+        updatemenus=[
+            {
+                "active": len(values) - 1,
+                "y": 1.18,
+                "buttons": [
+                    {
+                        "label": f"N={n:,}",
+                        "method": "update",
+                        "args": [{"visible": [size == n for size in trace_sizes]}],
+                    }
+                    for n in values
+                ],
+            }
+        ]
+    )
+
+
+def _style(figure, title, threshold):
+    figure.update_yaxes(title_text="Retrieval error", tickformat=".0%", range=[0, 1.02])
+    figure.add_hline(y=threshold, line_dash="dash", line_color="#555555")
+    figure.update_layout(title=title, template="plotly_white")
+
+
+def _plot_setting(groups, directory, subtitle, threshold, *, sweep_beta):
+    series = defaultdict(list)
+    for (method, variant, source, beta, passes), sizes in groups.items():
+        if beta == "N/A":
+            continue
+        x = float(beta) if sweep_beta else int(passes)
+        fixed = f"passes={passes}" if sweep_beta else f"β={beta}"
+        label = f"{method} {variant} · {fixed}"
+        for n, records in sizes.items():
+            series[source, n, label].append((x, _mean(records), len(records)))
+    series = {key: points for key, points in series.items() if len(points) > 1}
+    if not series:
+        return
+    sources = sorted({key[0] for key in series})
+    labels = sorted({key[2] for key in series})
+    colors = {
+        label: qualitative.Dark24[index % len(qualitative.Dark24)]
+        for index, label in enumerate(labels)
+    }
+    figure = make_subplots(rows=1, cols=len(sources), subplot_titles=sources)
+    trace_sizes = []
+    legend_entries = set()
+    for (source, n, label), points in sorted(series.items()):
+        x, y, counts = zip(*sorted(points), strict=True)
+        legend_key = (n, label)
+        figure.add_trace(
+            go.Scatter(
+                x=x,
+                y=y,
+                customdata=counts,
+                mode="lines+markers",
+                name=label,
+                line={"color": colors[label]},
+                legendgroup=f"{n}:{label}",
+                showlegend=legend_key not in legend_entries,
+                hovertemplate="%{x:g}<br>Error=%{y:.2%}<br>Queries=%{customdata:,}",
+            ),
+            row=1,
+            col=sources.index(source) + 1,
+        )
+        trace_sizes.append(n)
+        legend_entries.add(legend_key)
+    if sweep_beta:
+        figure.update_xaxes(type="log", title_text="Inverse temperature β")
+        title, name = "inverse temperature β", "error_by_beta.html"
+    else:
+        figure.update_xaxes(title_text="Retrieval passes", dtick=1)
+        title, name = "retrieval passes", "error_by_retrieval_steps.html"
+    _style(figure, f"Retrieval error by {title} · {subtitle}", threshold)
+    _add_n_selector(figure, trace_sizes)
+    figure.write_html(directory / name, include_plotlyjs=True)
 
 
 def plot(groups, settings, directory, threshold, cosine_tolerance):
@@ -232,31 +328,32 @@ def plot(groups, settings, directory, threshold, cosine_tolerance):
             "error_by_separation.html",
         ),
     ):
-        figure.update_yaxes(
-            title_text="Retrieval error", tickformat=".0%", range=[0, 1.02]
-        )
-        figure.add_hline(y=threshold, line_dash="dash", line_color="#555555")
-        figure.update_layout(title=title, template="plotly_white")
+        _style(figure, title, threshold)
         if figure is by_gap:
-            figure.update_layout(
-                updatemenus=[
-                    {
-                        "active": len(values) - 1,
-                        "y": 1.18,
-                        "buttons": [
-                            {
-                                "label": f"N={n:,}",
-                                "method": "update",
-                                "args": [
-                                    {"visible": [size == n for size in gap_trace_sizes]}
-                                ],
-                            }
-                            for n in values
-                        ],
-                    }
-                ]
-            )
+            _add_n_selector(figure, gap_trace_sizes)
         figure.write_html(directory / filename, include_plotlyjs=True)
+    _plot_setting(groups, directory, subtitle, threshold, sweep_beta=True)
+    _plot_setting(groups, directory, subtitle, threshold, sweep_beta=False)
+
+
+def write_report(
+    directory,
+    *,
+    seed=None,
+    threshold=DEFAULT_ERROR_THRESHOLD,
+    cosine_tolerance=DEFAULT_COSINE_TOLERANCE,
+):
+    groups, settings = read_results(directory / "recall", cosine_tolerance, seed=seed)
+    write_summary(
+        directory / "capacity_summary.csv",
+        groups,
+        settings,
+        threshold,
+        cosine_tolerance,
+    )
+    write_curves(directory / "capacity_curves.csv", groups, settings, cosine_tolerance)
+    plot(groups, settings, directory, threshold, cosine_tolerance)
+    print(f"Wrote capacity summary and plots to {directory}")
 
 
 def main():
@@ -273,21 +370,12 @@ def main():
         parser.error("--threshold must be in (0, 1]")
     if not math.isfinite(args.cosine_tolerance) or not 0 <= args.cosine_tolerance <= 2:
         parser.error("--cosine-tolerance must be in [0, 2]")
-    groups, settings = read_results(
-        directory / "recall", args.cosine_tolerance, seed=args.seed
+    write_report(
+        directory,
+        seed=args.seed,
+        threshold=args.threshold,
+        cosine_tolerance=args.cosine_tolerance,
     )
-    write_summary(
-        directory / "capacity_summary.csv",
-        groups,
-        settings,
-        args.threshold,
-        args.cosine_tolerance,
-    )
-    write_curves(
-        directory / "capacity_curves.csv", groups, settings, args.cosine_tolerance
-    )
-    plot(groups, settings, directory, args.threshold, args.cosine_tolerance)
-    print(f"Wrote capacity summary and plots to {directory}")
 
 
 if __name__ == "__main__":
