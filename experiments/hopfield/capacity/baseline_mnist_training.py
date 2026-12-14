@@ -35,7 +35,9 @@ if __package__:
     from .data_loader import dataset_arguments, load_dataset
     from .run_config import (
         FULL_TRAINING_EPOCHS,
+        PROGRESS_BATCH_INTERVAL,
         SMOKE_TRAINING_EPOCHS,
+        inference_steps,
         run_arguments,
         run_directory,
     )
@@ -43,7 +45,9 @@ else:
     from data_loader import dataset_arguments, load_dataset
     from run_config import (
         FULL_TRAINING_EPOCHS,
+        PROGRESS_BATCH_INTERVAL,
         SMOKE_TRAINING_EPOCHS,
+        inference_steps,
         run_arguments,
         run_directory,
     )
@@ -178,7 +182,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
             accuracy_sum += float(batch_accuracy) * batch_size
             sample_count += batch_size
             endpoint = batch_index in (1, batch_total)
-            if not endpoint and batch_index % 100 != 0:
+            if not endpoint and batch_index % PROGRESS_BATCH_INTERVAL != 0:
                 continue
             batch_header = f"batch={batch_index}/{batch_total}"
             batch_metrics = (
@@ -227,6 +231,8 @@ def main():
     settings = saved["config"]
     for field in ("seeds", "hidden_widths", "memory_layers"):
         settings[field] = tuple(settings[field])
+    tuning_infer_steps = settings["infer_steps"]
+    settings["infer_steps"] = inference_steps(settings["smoke"])
     config = BenchmarkConfig(**settings)
     default_epochs = SMOKE_TRAINING_EPOCHS if config.smoke else FULL_TRAINING_EPOCHS
     epochs = default_epochs if args.epochs is None else args.epochs
@@ -244,9 +250,17 @@ def main():
         if log.tell():
             log.write("\n")
         log.write(
-            f"run_started={datetime.now(UTC).isoformat()} seed={args.seed} epochs={epochs}\n"
+            f"run_started={datetime.now(UTC).isoformat()} "
+            f"inference_steps={config.infer_steps} tuning_inference_steps={tuning_infer_steps} "
+            f"seed={args.seed} epochs={epochs}\n"
         )
         log.flush()
+        if tuning_infer_steps != config.infer_steps:
+            print(
+                f"Using {config.infer_steps} inference steps with hyperparameters "
+                f"selected at {tuning_infer_steps} steps.",
+                flush=True,
+            )
         params = train_encoder(
             train,
             datasets["validation"],
@@ -284,6 +298,8 @@ def main():
                 "shape": list(features.shape),
                 "seed": args.seed,
                 "epochs": epochs,
+                "inference_steps": config.infer_steps,
+                "tuning_inference_steps": tuning_infer_steps,
                 "test": report,
             },
         )

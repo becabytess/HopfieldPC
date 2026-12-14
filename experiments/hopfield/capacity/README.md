@@ -20,8 +20,8 @@ python experiments/hopfield/capacity/plot_capacity.py
 
 All stages use the full-run output directory defined in run_config.py.
 The default is outputs/hopfield_capacity/fashion_full. Baseline training
-uses 50 epochs by default. Set a different output directory in
-run_config.py to keep each run's encoder artifacts in a separate directory.
+uses 50 epochs and 12 inference steps by default. Set a different output
+directory in run_config.py to keep each run's encoder artifacts separate.
 
 ## Dataset cache
 
@@ -43,6 +43,9 @@ labels for the train and t10k splits.
 Fashion-MNIST uses a fixed, stratified 55,000/5,000 split from the official
 training data and the separate 10,000-image official test set. The tuner
 writes the chosen config and split fingerprint to best_tuned_values.txt.
+Full tuning uses 12 inference steps and stores its trial cache under
+tuning/t12. Baseline training can reuse an older winner and records the
+inference budget used for selection alongside the current budget.
 The trainer appends to baselin_training_log.txt and creates it on the first
 run. To carry over an older training_log.txt, rename it to
 baselin_training_log.txt before starting the trainer.
@@ -54,7 +57,7 @@ metrics use every sample, including those in the final partial batch.
 Validation runs once per epoch on the full validation split with free labels.
 
 The terminal prints each epoch header once. Indented progress lines cover
-the first batch, every 100th batch, and the last batch of each epoch.
+the first batch, every 500th batch, and the last batch of each epoch.
 Each update reports the energy and training accuracy of that batch
 at its final inference step.
 

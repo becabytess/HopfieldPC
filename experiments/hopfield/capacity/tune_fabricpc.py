@@ -10,11 +10,11 @@ from fabricpc.hopfield.benchmarks.frozen_energy import BenchmarkConfig
 
 if __package__:
     from .data_loader import dataset_arguments, load_dataset
-    from .run_config import run_arguments, run_directory
+    from .run_config import inference_steps, run_arguments, run_directory
     from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 else:
     from data_loader import dataset_arguments, load_dataset
-    from run_config import run_arguments, run_directory
+    from run_config import inference_steps, run_arguments, run_directory
     from tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 
 
@@ -31,7 +31,7 @@ def main():
     config = BenchmarkConfig(
         seeds=(0,) if args.smoke else (0, 1, 2, 3),
         pretrain_epochs=1 if args.smoke else args.tuning_epochs,
-        infer_steps=2 if args.smoke else 20,
+        infer_steps=inference_steps(args.smoke),
         smoke=args.smoke,
         memory_layers=("hidden2",),
     )
@@ -39,7 +39,7 @@ def main():
         datasets["train"],
         datasets["validation"],
         config,
-        directory / "tuning",
+        directory / "tuning" / f"t{config.infer_steps}",
         ranges=SMOKE_RANGES if args.smoke else TUNING_RANGES,
         log_progress=False,
     )
