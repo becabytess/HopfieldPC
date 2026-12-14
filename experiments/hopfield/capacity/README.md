@@ -68,6 +68,38 @@ node. After the last inference step, a batch summary gives the final
 batch energy and training accuracy. An indented summary closes each
 epoch.
 
+## Tune and train JKU independently
+
+After baseline training, run these commands from the repository root.
+
+```bash
+python experiments/hopfield/capacity/tune_jku.py
+python experiments/hopfield/capacity/jku_training.py
+```
+
+Both commands load the saved FabricPC encoder and use its selected batch
+size, inference learning rate, and hidden activation. JKU trains a lookup
+table at hidden2 with four initial prototypes per training class. It keeps
+the encoder projections frozen and uses the capacity experiment's 12
+predictive-coding inference steps. JKU retrieval passes are configured
+separately.
+
+The shared prototype-reader ranges and JKU optimizer ranges are defined in
+tuning_ranges.py. The tuner uses the encoder's seed and screens 20 candidates
+for 3 epochs. It advances five candidates to 8 epochs and two to 20 epochs.
+Each candidate starts from the same encoder and prototype initialization.
+Validation accuracy ranks the candidates, with validation cross-entropy as
+the tie-breaker.
+
+Trial results are saved in models/jku/tuning within the run directory.
+The tuner adds each new selection to models.jku inside the shared
+best_tuned_values.txt. It preserves the FabricPC selection and earlier JKU
+selections. The standalone trainer uses the latest selection matching the
+current encoder. It defaults to 20 epochs and writes jku_training_log.txt,
+jku_checkpoint.npz, and jku_metrics.json under models/jku. The log and
+terminal progress use the same layout and batch schedule as the baseline.
+Use --smoke on both commands with a smoke encoder for a quick check.
+
 ## Compare classifiers
 
 After baseline training, run the classifier comparison on the saved encoder.
@@ -85,6 +117,8 @@ gets a separate comparison_id.
 
 All memory models share the saved encoder and the benchmark's memory
 settings. The explicit banks start with four training prototypes per class.
+If a matching standalone JKU run exists, its saved metrics supply the tuned
+JKU row in model_comparison.csv.
 Adaptive arms fit memory for 20 epochs by default. The smoke preset uses
 one memory epoch. Use --adaptation-epochs to override this budget.
 

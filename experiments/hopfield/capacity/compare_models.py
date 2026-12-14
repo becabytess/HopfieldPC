@@ -131,21 +131,9 @@ def fit_memory(
     return memory, config.adaptation_epochs, training_s
 
 
-def compare_model(model, params, prototypes, datasets, config, manifest, comparison_id):
-    method, variant = MODELS[model]
-    seed = manifest["seed"]
-    train = datasets["train"]
-    structure = benchmark.build_graph(
-        train[0].shape[1], train[1].shape[1], config, arm=method, frozen=True
-    )
-    print(f"Comparing {method}/{variant}", flush=True)
-    settle, energies = benchmark.inference_functions(structure)
-    memory, memory_epochs, memory_training_s = fit_memory(
-        method, variant, params, structure, prototypes, train, config, seed, settle
-    )
-    read_params = (
-        benchmark._bind_jku_patterns(params, memory) if method == "jku" else params
-    )
+def evaluate_classifier(
+    read_params, structure, memory, datasets, config, seed, settle, energies
+):
     accuracies = {
         f"{split}_accuracy": benchmark.evaluate_memory(
             read_params, structure, memory, datasets[split], seed
@@ -167,7 +155,28 @@ def compare_model(model, params, prototypes, datasets, config, manifest, compari
     if not math.isfinite(model_energy) or not all(
         0 <= value <= 1 for value in accuracies.values()
     ):
-        raise FloatingPointError(f"Invalid comparison metrics for {method}/{variant}.")
+        raise FloatingPointError("Invalid classifier comparison metrics.")
+    return dict(model_energy=model_energy, **accuracies)
+
+
+def compare_model(model, params, prototypes, datasets, config, manifest, comparison_id):
+    method, variant = MODELS[model]
+    seed = manifest["seed"]
+    train = datasets["train"]
+    structure = benchmark.build_graph(
+        train[0].shape[1], train[1].shape[1], config, arm=method, frozen=True
+    )
+    print(f"Comparing {method}/{variant}", flush=True)
+    settle, energies = benchmark.inference_functions(structure)
+    memory, memory_epochs, memory_training_s = fit_memory(
+        method, variant, params, structure, prototypes, train, config, seed, settle
+    )
+    read_params = (
+        benchmark._bind_jku_patterns(params, memory) if method == "jku" else params
+    )
+    scores = evaluate_classifier(
+        read_params, structure, memory, datasets, config, seed, settle, energies
+    )
     encoder_training_s = manifest.get("training_time_s")
     has_table = method not in ("fabricpc", "storkey")
     row = dict(
@@ -189,15 +198,14 @@ def compare_model(model, params, prototypes, datasets, config, manifest, compari
             if encoder_training_s is not None
             else None
         ),
-        model_energy=model_energy,
         checkpoint_sha256=manifest["checkpoint_sha256"],
         split_sha256=manifest["split_sha256"],
-        **accuracies,
+        **scores,
     )
     print(
-        f"  energy={model_energy:.6g} | train={accuracies['train_accuracy']:.2%} "
-        f"| validation={accuracies['validation_accuracy']:.2%} "
-        f"| test={accuracies['test_accuracy']:.2%} | memory fit {memory_training_s:.2f}s",
+        f"  energy={scores['model_energy']:.6g} | train={scores['train_accuracy']:.2%} "
+        f"| validation={scores['validation_accuracy']:.2%} "
+        f"| test={scores['test_accuracy']:.2%} | memory fit {memory_training_s:.2f}s",
         flush=True,
     )
     return row
@@ -213,6 +221,21 @@ def write_comparison(path, rows):
         staged.replace(path)
 
 
+def saved_jku_row(directory, manifest):
+    model_dir = directory / "models" / "jku"
+    path = model_dir / "jku_metrics.json"
+    if not path.is_file():
+        return None
+    row = json.loads(path.read_text())["comparison"]
+    matches_encoder = all(
+        row[key] == manifest[key]
+        for key in ("dataset", "checkpoint_sha256", "split_sha256", "seed")
+    )
+    if not matches_encoder or not (model_dir / "jku_checkpoint.npz").is_file():
+        raise ValueError("Run jku_training.py to save JKU metrics for this encoder.")
+    return row
+
+
 def run_comparison(directory, models, adaptation_epochs, *, offline):
     manifest_path = directory / "encoder_manifest.json"
     if not manifest_path.is_file():
@@ -221,6 +244,9 @@ def run_comparison(directory, models, adaptation_epochs, *, offline):
         )
     manifest = json.loads(manifest_path.read_text())
     config = load_encoder_config(directory, manifest)
+    jku_row = saved_jku_row(directory, manifest) if "jku" in models else None
+    if jku_row is not None:
+        config = replace(config, infer_steps=jku_row["inference_steps"])
     if adaptation_epochs is None:
         adaptation_epochs = 1 if config.smoke else config.adaptation_epochs
     config = replace(config, adaptation_epochs=adaptation_epochs)
@@ -267,7 +293,21 @@ def run_comparison(directory, models, adaptation_epochs, *, offline):
             for row in rows
             if row["comparison_id"] == comparison_id
         }
-        pending = [model for model in models if MODELS[model] not in completed]
+        if jku_row is not None:
+            rows = [
+                row
+                for row in rows
+                if (row["comparison_id"], row["method"], row["variant"])
+                != (comparison_id, "jku", "tuned")
+            ]
+            rows.append(dict(comparison_id=comparison_id, **jku_row))
+            write_comparison(path, rows)
+            print("Loaded the saved tuned JKU metrics.", flush=True)
+        pending = [
+            model
+            for model in models
+            if MODELS[model] not in completed and (model != "jku" or jku_row is None)
+        ]
         prototypes = (
             initial_prototypes(params, structure, train, config, manifest["seed"])
             if any(MODELS[model][0] not in ("fabricpc", "storkey") for model in pending)

@@ -134,7 +134,6 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
     loader = PretrainingBatches(
         data, config.batch_size, np.random.SeedSequence([seed, 1])
     )
-    batch_total = len(loader)
     train_step = partial(
         train_step_with_history,
         structure=structure,
@@ -142,19 +141,36 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
     )
 
     @jax.jit
-    def step(params, opt_state, batch, batch_key):
+    def step(state, batch, batch_key):
+        params, opt_state = state
         params, opt_state, energy, settled, history = train_step(
             params, opt_state, batch, rng_key=batch_key
         )
         correct, weights = accuracy.fn(settled, batch, structure)
         return (
-            params,
-            opt_state,
+            (params, opt_state),
             energy,
             tuple(history[layer]["energy"] for layer in LAYERS),
             correct.sum() / weights.sum(),
         )
 
+    (params, _), training_s = train_with_progress(
+        (params, opt_state),
+        step,
+        loader,
+        lambda state: measure_validation(state[0]),
+        config,
+        epochs,
+        key,
+        log,
+    )
+    return params, training_s
+
+
+def train_with_progress(
+    state, step, loader, measure_validation, config, epochs, key, log
+):
+    batch_total = len(loader)
     training_s = 0.0
     for epoch in range(1, epochs + 1):
         epoch_header = f"epoch={epoch}/{epochs}"
@@ -167,9 +183,9 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         for batch_index, batch in enumerate(loader, start=1):
             key, batch_key = jax.random.split(key)
             batch = jax.block_until_ready(jax.device_put(batch))
-            result, elapsed = _timed(step, params, opt_state, batch, batch_key)
+            result, elapsed = _timed(step, state, batch, batch_key)
             training_s += elapsed
-            params, opt_state, energy, layer_energies, batch_accuracy = result
+            state, energy, layer_energies, batch_accuracy = result
             energy, layer_energies, batch_accuracy = jax.device_get(
                 (energy, layer_energies, batch_accuracy)
             )
@@ -203,7 +219,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
                     )
                 log.write(f"    {batch_metrics}\n")
                 log.flush()
-        validation_accuracy = measure_validation(params)
+        validation_accuracy = measure_validation(state)
         if not math.isfinite(validation_accuracy):
             raise FloatingPointError(f"Nonfinite validation accuracy at epoch {epoch}")
         summary = (
@@ -214,7 +230,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         log.write(f"  summary {summary}\n")
         log.flush()
         print(f"  summary {summary}", flush=True)
-    return params, training_s
+    return state, training_s
 
 
 def main():

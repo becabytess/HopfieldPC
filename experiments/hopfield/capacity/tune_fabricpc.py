@@ -5,16 +5,18 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 
-from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json, tune_fabricpc
+from fabricpc.hopfield.benchmarks.fabricpc_tuning import tune_fabricpc
 from fabricpc.hopfield.benchmarks.frozen_energy import BenchmarkConfig
 
 if __package__:
     from .data_loader import dataset_arguments, load_dataset
     from .run_config import inference_steps, run_arguments, run_directory
+    from .tuned_settings import edit_tuned_settings
     from .tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 else:
     from data_loader import dataset_arguments, load_dataset
     from run_config import inference_steps, run_arguments, run_directory
+    from tuned_settings import edit_tuned_settings
     from tuning_ranges import SMOKE_RANGES, TUNING_RANGES
 
 
@@ -45,15 +47,13 @@ def main():
     )
     winner = summary["best"]
     path = directory / "best_tuned_values.txt"
-    _write_json(
-        path,
-        {
-            "dataset": args.dataset,
-            "split_sha256": fingerprint,
-            "config": {**asdict(config), **winner["settings"]},
-            "winner": winner,
-        },
-    )
+    with edit_tuned_settings(path) as saved:
+        saved.update(
+            dataset=args.dataset,
+            split_sha256=fingerprint,
+            config={**asdict(config), **winner["settings"]},
+            winner=winner,
+        )
     print(f"Saved selected settings to {path}")
 
 
