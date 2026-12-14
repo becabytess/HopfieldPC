@@ -68,6 +68,37 @@ node. After the last inference step, a batch summary gives the final
 batch energy and training accuracy. An indented summary closes each
 epoch.
 
+## Compare classifiers
+
+After baseline training, run the classifier comparison on the saved encoder.
+
+```bash
+python experiments/hopfield/capacity/compare_models.py
+```
+
+The comparison saves model_comparison.csv in the run directory. It includes
+FabricPC, the fixed bank, both frozen and trained JKU, Storkey, EMA,
+momentum, Kalman, and hybrid. Each row identifies the method, variant, seed,
+and encoder checkpoint. Use --methods to run a subset. Repeating the same
+comparison reuses completed rows, while a different checkpoint or budget
+gets a separate comparison_id.
+
+All memory models share the saved encoder and the benchmark's memory
+settings. The explicit banks start with four training prototypes per class.
+Adaptive arms fit memory for 20 epochs by default. The smoke preset uses
+one memory epoch. Use --adaptation-epochs to override this budget.
+
+Train, validation, and test accuracy are fractions computed from the final
+classifier with free labels on the same Fashion-MNIST splits. Model energy
+is the shared predictive-coding energy per example on the validation split
+with labels clamped. This matches the frozen-memory benchmark's PC energy
+column. It isolates the prediction energy shared by the models.
+
+Training times are in seconds and cover synchronized training steps after
+batch placement, including first-step compilation. Encoder and memory
+fitting times are recorded separately. The total is their sum. Older encoder
+checkpoints can be compared. Their encoder training time and total are blank.
+
 ## Recall protocol
 
 The default sweep uses d=64, N in 16, 40, 64, 256, 1,000, 10,000, and

@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 
@@ -24,6 +25,7 @@ from fabricpc.hopfield.benchmarks.frozen_energy import (
     _batches,
     _checkpoint,
     _fingerprint,
+    _timed,
     build_graph,
 )
 from fabricpc.training import evaluate
@@ -153,6 +155,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
             correct.sum() / weights.sum(),
         )
 
+    training_s = 0.0
     for epoch in range(1, epochs + 1):
         epoch_header = f"epoch={epoch}/{epochs}"
         log.write(epoch_header + "\n")
@@ -163,9 +166,10 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         log_details = epoch == 1 or epoch % 2 == 0
         for batch_index, batch in enumerate(loader, start=1):
             key, batch_key = jax.random.split(key)
-            params, opt_state, energy, layer_energies, batch_accuracy = step(
-                params, opt_state, batch, batch_key
-            )
+            batch = jax.block_until_ready(jax.device_put(batch))
+            result, elapsed = _timed(step, params, opt_state, batch, batch_key)
+            training_s += elapsed
+            params, opt_state, energy, layer_energies, batch_accuracy = result
             energy, layer_energies, batch_accuracy = jax.device_get(
                 (energy, layer_energies, batch_accuracy)
             )
@@ -210,7 +214,7 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
         log.write(f"  summary {summary}\n")
         log.flush()
         print(f"  summary {summary}", flush=True)
-    return params
+    return params, training_s
 
 
 def main():
@@ -261,7 +265,7 @@ def main():
                 f"selected at {tuning_infer_steps} steps.",
                 flush=True,
             )
-        params = train_encoder(
+        params, training_s = train_encoder(
             train,
             datasets["validation"],
             config,
@@ -298,6 +302,8 @@ def main():
                 "shape": list(features.shape),
                 "seed": args.seed,
                 "epochs": epochs,
+                "config": asdict(config),
+                "training_time_s": training_s,
                 "inference_steps": config.infer_steps,
                 "tuning_inference_steps": tuning_infer_steps,
                 "test": report,
