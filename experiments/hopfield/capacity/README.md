@@ -9,11 +9,7 @@ python -m pip install -e . plotly
 python experiments/hopfield/capacity/data_loader.py
 python experiments/hopfield/capacity/tune_fabricpc.py
 python experiments/hopfield/capacity/baseline_mnist_training.py
-
-for method in fabricpc_control fixed_bank jku storkey ema momentum kalman hybrid; do
-    python "experiments/hopfield/capacity/$method.py"
-done
-python experiments/hopfield/capacity/plot_capacity.py
+python experiments/hopfield/capacity/run_capacity.py
 ```
 
 ## Run settings
@@ -149,34 +145,64 @@ frozen-encoder runs. Older checkpoints retain blank encoder training times.
 
 ## Recall protocol
 
-The default sweep uses d=64, N in 16, 40, 64, 256, 1,000, 10,000, and
-55,000, and beta in 2, 10, 20, 50, and 100. Each source uses nested target
-sets and up to 1,024 queried targets per N. All methods receive the same
-queries for a given source, N, and seed. The random source uses normalized
-Gaussian vectors. The encoder source uses normalized frozen features. A
-query adds independent zero-mean Gaussian noise with component standard
-deviation 0.35 divided by the square root of d, then normalizes the result.
+Run the complete sweep with:
 
-Each recalled vector is scored against the original clean target set. A
-miss occurs if its closest cosine match has the wrong target ID. The raw
-CSV also records cosine reconstruction error and the target's cosine
-distance to its closest competing pattern. The memory-off control scores
-the corrupted cue directly. Fixed and JKU frozen use a softmax read. JKU
-trained applies the implementation's AdamW recall-loss update to the
-noisy latents. The four adaptive banks apply their production write
-rules to the same noisy latents. Storkey fits the matrix through the
-native predictive-coding recall graph using paired noisy and clean
-patterns. All write streams use noise draws independent of the scoring
-queries. Each trained arm defaults to one write epoch.
+```bash
+python experiments/hopfield/capacity/run_capacity.py
+```
 
-The report writes two offline HTML plots and capacity_summary.csv. In the
-separation plot, choose an N in the dropdown. The CSV gives the largest
-sampled N with error strictly below the chosen threshold, 5% by default.
-A blank value indicates that every tested N missed the cutoff. A passing
-55,000 is the largest tested size.
+The script uses the full encoder features exported by
+baseline_mnist_training.py. The capacity experiment holds the pattern
+dimension at d = 64. It sweeps N = 16, 40, 64, 128, 256, 1,000, 4,000,
+10,000, 25,000, and 55,000 on both random unit-norm Gaussian patterns
+and unit-normalized encoder features. Each pool is nested across N.
+All readers see the same sampled target IDs and the same corrupted cues
+at each N. A target keeps the same noise draw anywhere it is queried.
+Each setting queries up to 1,024 targets and corrupts them with Gaussian
+noise of component standard deviation 0.35 divided by the square root
+of d, then renormalizes the cue. The softmax readers use β = 2, 10, 20,
+50, and 100. β is listed as N/A for the plain PC layer, Storkey matrix,
+and unchanged-cue control.
 
-For a quick check, add --smoke to each tuning, training, recall, and
-plotting command. The loader command needs no flags.
-Smoke mode uses outputs/hopfield_capacity/fashion_smoke, two classifier
-training epochs, and 80 training examples. Use --help on any runner to inspect its
-options.
+N counts the distinct target examples presented to each arm:
+
+- **FabricPC linear** trains a plain PC recall layer on N noisy-to-clean
+  pairs. The **memory-off** control returns the corrupted cue.
+- **Fixed** and **JKU frozen** explicitly hold N clean vectors. Their
+  outputs match at one retrieval pass.
+- **JKU trained** initializes N rows from those vectors and fits them
+  with its local AdamW recall loss on independently corrupted writes.
+- **EMA, momentum, Kalman, and hybrid** initialize N rows from the same
+  clean vectors and adapt them with their production write rules.
+- **Storkey** trains its fixed-size d × d matrix through the same PC
+  recall graph and noisy-to-clean pairs as the plain PC layer.
+
+Each trained arm defaults to one pass over the write examples. The two
+PC recall layers use 20 inference steps. The write noise is independent
+of the scoring noise. The capacity sweep operates on the selected target
+examples and fits an independent reader at each setting. The 40-prototype models are
+separate classifier experiments.
+
+A query counts as a successful retrieval when the recall's nearest
+clean target by cosine similarity has the original pattern ID and its
+cosine distance from that target is at most 0.02. The distance criterion
+requires reconstruction beyond a correct nearest-neighbor ranking of the
+cue. The report keeps the wrong-ID rate and mean cosine reconstruction
+error in capacity_curves.csv. Pattern separation is the cosine distance
+from the clean target to its nearest competing clean target at that N.
+
+The report saves error_by_capacity.html, error_by_separation.html,
+capacity_curves.csv, and capacity_summary.csv in the run directory.
+Each curve identifies its β, and the separation plot has an N dropdown.
+The summary reports the largest tested N with fewer than 5% failed
+queries for each method, source, and β. A blank value means no tested N
+passed. A passing 55,000 identifies the largest tested size and sets a
+lower bound within this protocol. To recompute either threshold from
+the stored per-query scores, run plot_capacity.py with --threshold or
+--cosine-tolerance.
+
+Each method script can also run independently. For a quick end-to-end
+check, add --smoke to tuning, baseline training, and run_capacity.py.
+The loader command needs no flags. Smoke mode uses
+outputs/hopfield_capacity/fashion_smoke, two classifier training epochs,
+and 80 training examples.

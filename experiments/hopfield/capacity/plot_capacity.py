@@ -13,8 +13,10 @@ from plotly.colors import qualitative
 from plotly.subplots import make_subplots
 
 if __package__:
+    from .capacity_common import DEFAULT_COSINE_TOLERANCE, DEFAULT_ERROR_THRESHOLD
     from .run_config import run_arguments, run_directory
 else:
+    from capacity_common import DEFAULT_COSINE_TOLERANCE, DEFAULT_ERROR_THRESHOLD
     from run_config import run_arguments, run_directory
 
 
@@ -22,21 +24,24 @@ def _mean(records):
     return sum(record[1] for record in records) / len(records)
 
 
-def read_results(directory):
+def read_results(directory, cosine_tolerance, *, seed=None):
     groups = defaultdict(lambda: defaultdict(list))
     patterns = {}
     protocols = set()
     write_protocols = {}
-    for path in sorted(directory.glob("*_seed*.csv")):
+    pattern = "*_seed*.csv" if seed is None else f"*_seed{seed}.csv"
+    for path in sorted(directory.glob(pattern)):
         with path.open(newline="", encoding="utf-8") as stream:
             for row in csv.DictReader(stream):
                 n = int(row["n"])
                 source, seed = row["source"], int(row["seed"])
                 protocols.add((row["dimension"], row["noise"]))
-                pool = patterns.setdefault((source, seed, n), row["pool_sha256"])
-                if pool != row["pool_sha256"]:
+                if "probe_sha256" not in row:
+                    raise ValueError(f"Rerun the capacity sweep to refresh {path}.")
+                paired = (row["pool_sha256"], row["probe_sha256"])
+                if patterns.setdefault((source, seed, n), paired) != paired:
                     raise ValueError(
-                        f"Incompatible target patterns in {path} at N={n}."
+                        f"Incompatible patterns or queries in {path} at N={n}."
                     )
                 group = (row["method"], row["variant"], source, row["beta"])
                 protocol = tuple(
@@ -45,7 +50,12 @@ def read_results(directory):
                 )
                 if write_protocols.setdefault(group, protocol) != protocol:
                     raise ValueError(f"Incompatible method settings in {path}.")
-                groups[group][n].append((float(row["separation"]), int(row["miss"])))
+                wrong_id = int(row["miss"])
+                cosine_error = float(row["cosine_error"])
+                failed = wrong_id or cosine_error > cosine_tolerance
+                groups[group][n].append(
+                    (float(row["separation"]), int(failed), wrong_id, cosine_error)
+                )
     if not groups:
         raise ValueError(f"No recall results in {directory}")
     if len(protocols) != 1:
@@ -55,7 +65,7 @@ def read_results(directory):
     return groups, protocols.pop()
 
 
-def write_summary(path, groups, threshold):
+def write_summary(path, groups, settings, threshold, cosine_tolerance):
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(
@@ -66,8 +76,13 @@ def write_summary(path, groups, threshold):
                 "beta",
                 "largest_n_below_threshold",
                 "error_rate_at_largest_n",
+                "queries_at_largest_n",
                 "max_tested_n",
+                "error_rate_at_max_n",
                 "threshold",
+                "cosine_tolerance",
+                "dimension",
+                "noise",
             ]
         )
         for group, sizes in groups.items():
@@ -78,10 +93,49 @@ def write_summary(path, groups, threshold):
                     *group,
                     largest,
                     _mean(sizes[largest]) if largest is not None else "",
+                    len(sizes[largest]) if largest is not None else "",
                     max(sizes),
+                    _mean(sizes[max(sizes)]),
                     threshold,
+                    cosine_tolerance,
+                    *settings,
                 ]
             )
+
+
+def write_curves(path, groups, settings, cosine_tolerance):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(
+            [
+                "method",
+                "variant",
+                "source",
+                "beta",
+                "n",
+                "queries",
+                "retrieval_error",
+                "wrong_id_rate",
+                "mean_cosine_error",
+                "cosine_tolerance",
+                "dimension",
+                "noise",
+            ]
+        )
+        for group, sizes in sorted(groups.items()):
+            for n, records in sorted(sizes.items()):
+                writer.writerow(
+                    [
+                        *group,
+                        n,
+                        len(records),
+                        _mean(records),
+                        sum(row[2] for row in records) / len(records),
+                        sum(row[3] for row in records) / len(records),
+                        cosine_tolerance,
+                        *settings,
+                    ]
+                )
 
 
 def _label(group):
@@ -94,7 +148,7 @@ def _bin_errors(groups, source, n):
         gap
         for group, sizes in groups.items()
         if group[2] == source and n in sizes
-        for gap, _ in sizes[n]
+        for gap, *_ in sizes[n]
     ]
     if not gaps:
         return
@@ -102,7 +156,7 @@ def _bin_errors(groups, source, n):
     for group, sizes in groups.items():
         if group[2] != source or n not in sizes:
             continue
-        values, misses = np.asarray(sizes[n]).T
+        values, misses = np.asarray(sizes[n])[:, :2].T
         bins = np.searchsorted(edges, values, side="right")
         x, y, counts = [], [], []
         for index in np.unique(bins):
@@ -113,9 +167,9 @@ def _bin_errors(groups, source, n):
         yield group, x, y, counts
 
 
-def plot(groups, settings, directory, threshold):
+def plot(groups, settings, directory, threshold, cosine_tolerance):
     dimension, noise = settings
-    subtitle = f"d={dimension} · corruption strength={noise}"
+    subtitle = f"d={dimension} · noise={noise} · cosine tolerance={cosine_tolerance:g}"
     sources = sorted({group[2] for group in groups})
     labels = sorted({_label(group) for group in groups})
     colors = {
@@ -164,7 +218,7 @@ def plot(groups, settings, directory, threshold):
                     col=column,
                 )
                 gap_trace_sizes.append(n)
-    by_size.update_xaxes(type="log", title_text="Stored patterns (N)")
+    by_size.update_xaxes(type="log", title_text="Target patterns (N)")
     by_gap.update_xaxes(title_text="Cosine distance to closest competing pattern")
     for figure, title, filename in (
         (
@@ -208,14 +262,31 @@ def plot(groups, settings, directory, threshold):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     run_arguments(parser)
-    parser.add_argument("--threshold", type=float, default=0.05)
+    parser.add_argument("--seed", type=int, help="Plot one seed's results.")
+    parser.add_argument("--threshold", type=float, default=DEFAULT_ERROR_THRESHOLD)
+    parser.add_argument(
+        "--cosine-tolerance", type=float, default=DEFAULT_COSINE_TOLERANCE
+    )
     args = parser.parse_args()
     directory = run_directory(args)
     if not math.isfinite(args.threshold) or not 0 < args.threshold <= 1:
         parser.error("--threshold must be in (0, 1]")
-    groups, settings = read_results(directory / "recall")
-    write_summary(directory / "capacity_summary.csv", groups, args.threshold)
-    plot(groups, settings, directory, args.threshold)
+    if not math.isfinite(args.cosine_tolerance) or not 0 <= args.cosine_tolerance <= 2:
+        parser.error("--cosine-tolerance must be in [0, 2]")
+    groups, settings = read_results(
+        directory / "recall", args.cosine_tolerance, seed=args.seed
+    )
+    write_summary(
+        directory / "capacity_summary.csv",
+        groups,
+        settings,
+        args.threshold,
+        args.cosine_tolerance,
+    )
+    write_curves(
+        directory / "capacity_curves.csv", groups, settings, args.cosine_tolerance
+    )
+    plot(groups, settings, directory, args.threshold, args.cosine_tolerance)
     print(f"Wrote capacity summary and plots to {directory}")
 
 

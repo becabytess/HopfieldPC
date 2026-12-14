@@ -22,9 +22,11 @@ if __package__:
 else:
     from run_config import run_arguments, run_directory
 
-SIZES = (16, 40, 64, 256, 1000, 10_000, 55_000)
+SIZES = (16, 40, 64, 128, 256, 1000, 4000, 10_000, 25_000, 55_000)
 BETAS = (2.0, 10.0, 20.0, 50.0, 100.0)
 SOURCES = ("random", "encoder")
+DEFAULT_ERROR_THRESHOLD = 0.05
+DEFAULT_COSINE_TOLERANCE = 0.02
 FIELDS = (
     "method",
     "variant",
@@ -42,6 +44,7 @@ FIELDS = (
     "write_batch_size",
     "retrieval_steps",
     "pool_sha256",
+    "probe_sha256",
 )
 
 
@@ -133,20 +136,16 @@ def load_pattern_pool(source, args, directory, max_size):
     return normalize(rows)
 
 
-def _probes(patterns, args):
-    order = np.random.default_rng([args.seed, 1, len(patterns)])
-    targets = order.choice(
-        len(patterns), size=min(args.queries, len(patterns)), replace=False
-    )
-    noise = np.random.default_rng([args.seed, 2, len(patterns)])
-    cues = corrupt(patterns[targets], args.noise, noise)
+def _probes(patterns, cue_pool, order, args):
+    targets = order[order < len(patterns)][: args.queries]
+    cues = cue_pool[targets]
     bank = jnp.asarray(patterns)
     probes = []
     for start in range(0, len(targets), args.query_batch_size):
         batch = slice(start, start + args.query_batch_size)
         ids = targets[batch]
         probes.append((ids, cues[batch], np.asarray(separation(bank, ids))))
-    return bank, probes
+    return bank, probes, _fingerprint([targets, cues])
 
 
 def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
@@ -200,20 +199,25 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
             writer.writerow(FIELDS)
             for source in dict.fromkeys(args.sources):
                 pool = load_pattern_pool(source, args, directory, sizes[-1])
+                priority = np.random.default_rng([args.seed, 1]).random(len(pool))
+                order = np.argsort(priority)
+                cue_pool = corrupt(
+                    pool, args.noise, np.random.default_rng([args.seed, 2])
+                )
                 for n in sizes:
                     patterns = pool[:n]
                     pool_hash = _fingerprint([patterns])
-                    bank, probes = _probes(patterns, args)
+                    bank, probes, probe_hash = _probes(patterns, cue_pool, order, args)
                     memory = patterns if prepare is None else prepare(patterns, args)
                     for beta in betas:
                         for variant, (fit, writes) in variants.items():
                             reader = fit(memory, beta, args)
-                            errors = []
-                            steps = getattr(
-                                args,
-                                "retrieval_steps",
-                                getattr(args, "inference_steps", 0),
-                            )
+                            wrong_ids = failed_queries = count = 0
+                            steps = 0
+                            if uses_beta:
+                                steps = getattr(args, "retrieval_steps", 1)
+                            elif writes:
+                                steps = getattr(args, "inference_steps", 0)
                             for ids, cues, gaps in probes:
                                 recalled = reader(cues)
                                 misses, cosine_errors = jax.device_get(
@@ -223,7 +227,11 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
                                     raise FloatingPointError(
                                         f"Nonfinite recall for {method} at N={n}"
                                     )
-                                errors.extend(misses)
+                                count += len(ids)
+                                wrong_ids += np.count_nonzero(misses)
+                                failed_queries += np.count_nonzero(
+                                    misses | (cosine_errors > DEFAULT_COSINE_TOLERANCE)
+                                )
                                 writer.writerows(
                                     (
                                         method,
@@ -242,14 +250,17 @@ def run(method, variants, *, uses_beta=True, add_arguments=None, prepare=None):
                                         args.write_batch_size if writes else 0,
                                         steps,
                                         pool_hash,
+                                        probe_hash,
                                     )
                                     for target, gap, miss, cosine_error in zip(
                                         ids, gaps, misses, cosine_errors, strict=True
                                     )
                                 )
+                            beta_label = beta if beta is not None else "N/A"
                             print(
-                                f"{method}/{variant} {source} N={n} beta={beta} "
-                                f"error={np.mean(errors):.2%}",
+                                f"{method}/{variant} {source} N={n} beta={beta_label} "
+                                f"retrieval_error={failed_queries / count:.2%} "
+                                f"wrong_id={wrong_ids / count:.2%}",
                                 flush=True,
                             )
             stream.close()
