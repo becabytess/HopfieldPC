@@ -20,8 +20,8 @@ python experiments/hopfield/capacity/plot_capacity.py
 
 All stages use the full-run output directory defined in run_config.py.
 The default is outputs/hopfield_capacity/fashion_full. Baseline training
-uses 50 epochs by default. Set a new full-run output directory in
-run_config.py for a separate baseline training run.
+uses 50 epochs by default. Set a different output directory in
+run_config.py to keep each run's encoder artifacts in a separate directory.
 
 ## Dataset cache
 
@@ -43,8 +43,10 @@ labels for the train and t10k splits.
 Fashion-MNIST uses a fixed, stratified 55,000/5,000 split from the official
 training data and the separate 10,000-image official test set. The tuner
 writes the chosen config and split fingerprint to best_tuned_values.txt.
-The trainer writes training_log.txt and exports frozen hidden2 features for
-the training split. Every epoch ends with a summary line giving mean
+The trainer appends to training_log.txt and creates it on the first run.
+Each launch adds a timestamped header and starts from epoch 1 with freshly
+initialized weights. The trainer exports frozen hidden2 features for the
+training split. Every epoch ends with a summary line giving mean
 training energy, training accuracy, and validation accuracy. Training
 metrics use every sample, including those in the final partial batch.
 Validation runs once per epoch on the full validation split with free labels.

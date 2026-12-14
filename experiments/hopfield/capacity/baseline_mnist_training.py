@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+from datetime import UTC, datetime
 from functools import partial
 
 import jax
@@ -97,7 +99,24 @@ def make_validation_accuracy(data, structure, batch_size, key):
     return measure
 
 
-def train_encoder(data, validation, config, structure, epochs, seed, log_path):
+def lock_training_log(log):
+    """Keep training runs in the same output directory from interleaving."""
+    try:
+        if os.name == "nt":
+            from msvcrt import LK_NBLCK, locking
+
+            log.seek(0)
+            locking(log.fileno(), LK_NBLCK, 1)
+        else:
+            from fcntl import LOCK_EX, LOCK_NB, flock
+
+            flock(log.fileno(), LOCK_EX | LOCK_NB)
+    except OSError as exc:
+        raise RuntimeError(f"Could not lock {log.name}: {exc}") from exc
+    log.seek(0, os.SEEK_END)
+
+
+def train_encoder(data, validation, config, structure, epochs, seed, log):
     key = jax.random.PRNGKey(seed)
     params = initialize_params(structure, key)
     optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
@@ -130,69 +149,62 @@ def train_encoder(data, validation, config, structure, epochs, seed, log_path):
             correct.sum() / weights.sum(),
         )
 
-    with log_path.open("x", encoding="utf-8") as log:
-        for epoch in range(1, epochs + 1):
-            epoch_header = f"epoch={epoch}/{epochs}"
-            log.write(epoch_header + "\n")
-            log.flush()
-            energy_sum = accuracy_sum = 0.0
-            sample_count = 0
-            log_details = epoch == 1 or epoch % 2 == 0
-            for batch_index, batch in enumerate(loader, start=1):
-                key, batch_key = jax.random.split(key)
-                params, opt_state, energy, layer_energies, batch_accuracy = step(
-                    params, opt_state, batch, batch_key
-                )
-                energy, layer_energies, batch_accuracy = jax.device_get(
-                    (energy, layer_energies, batch_accuracy)
-                )
-                if not (
-                    np.isfinite(energy)
-                    and np.isfinite(layer_energies).all()
-                    and np.isfinite(batch_accuracy)
-                ):
-                    raise FloatingPointError(
-                        f"Nonfinite metrics at epoch {epoch}, batch {batch_index}"
-                    )
-                batch_size = len(batch["x"])
-                energy_sum += float(energy) * batch_size
-                accuracy_sum += float(batch_accuracy) * batch_size
-                sample_count += batch_size
-                endpoint = batch_index in (1, batch_total)
-                if not endpoint and batch_index % 100 != 0:
-                    continue
-                batch_header = f"batch={batch_index}/{batch_total}"
-                batch_metrics = (
-                    f"batch_energy={energy:.9g} train_accuracy={batch_accuracy:.9g}"
-                )
-                print(f"{epoch_header} {batch_header} {batch_metrics}", flush=True)
-                if log_details and endpoint:
-                    log.write(f"  {batch_header}\n")
-                    for index in range(config.infer_steps):
-                        log.write(
-                            f"    inference_step={index + 1}/{config.infer_steps}\n"
-                        )
-                        log.writelines(
-                            f"      layer={layer} energy={energies[index]:.9g}\n"
-                            for layer, energies in zip(
-                                LAYERS, layer_energies, strict=True
-                            )
-                        )
-                    log.write(f"    {batch_metrics}\n")
-                    log.flush()
-            validation_accuracy = measure_validation(params)
-            if not math.isfinite(validation_accuracy):
-                raise FloatingPointError(
-                    f"Nonfinite validation accuracy at epoch {epoch}"
-                )
-            summary = (
-                f"epoch_energy={energy_sum / sample_count:.9g} "
-                f"train_accuracy={accuracy_sum / sample_count:.9g} "
-                f"validation_accuracy={validation_accuracy:.9g}"
+    for epoch in range(1, epochs + 1):
+        epoch_header = f"epoch={epoch}/{epochs}"
+        log.write(epoch_header + "\n")
+        log.flush()
+        energy_sum = accuracy_sum = 0.0
+        sample_count = 0
+        log_details = epoch == 1 or epoch % 2 == 0
+        for batch_index, batch in enumerate(loader, start=1):
+            key, batch_key = jax.random.split(key)
+            params, opt_state, energy, layer_energies, batch_accuracy = step(
+                params, opt_state, batch, batch_key
             )
-            log.write(f"  summary {summary}\n")
-            log.flush()
-            print(f"{epoch_header} {summary}", flush=True)
+            energy, layer_energies, batch_accuracy = jax.device_get(
+                (energy, layer_energies, batch_accuracy)
+            )
+            if not (
+                np.isfinite(energy)
+                and np.isfinite(layer_energies).all()
+                and np.isfinite(batch_accuracy)
+            ):
+                raise FloatingPointError(
+                    f"Nonfinite metrics at epoch {epoch}, batch {batch_index}"
+                )
+            batch_size = len(batch["x"])
+            energy_sum += float(energy) * batch_size
+            accuracy_sum += float(batch_accuracy) * batch_size
+            sample_count += batch_size
+            endpoint = batch_index in (1, batch_total)
+            if not endpoint and batch_index % 100 != 0:
+                continue
+            batch_header = f"batch={batch_index}/{batch_total}"
+            batch_metrics = (
+                f"batch_energy={energy:.9g} train_accuracy={batch_accuracy:.9g}"
+            )
+            print(f"{epoch_header} {batch_header} {batch_metrics}", flush=True)
+            if log_details and endpoint:
+                log.write(f"  {batch_header}\n")
+                for index in range(config.infer_steps):
+                    log.write(f"    inference_step={index + 1}/{config.infer_steps}\n")
+                    log.writelines(
+                        f"      layer={layer} energy={energies[index]:.9g}\n"
+                        for layer, energies in zip(LAYERS, layer_energies, strict=True)
+                    )
+                log.write(f"    {batch_metrics}\n")
+                log.flush()
+        validation_accuracy = measure_validation(params)
+        if not math.isfinite(validation_accuracy):
+            raise FloatingPointError(f"Nonfinite validation accuracy at epoch {epoch}")
+        summary = (
+            f"epoch_energy={energy_sum / sample_count:.9g} "
+            f"train_accuracy={accuracy_sum / sample_count:.9g} "
+            f"validation_accuracy={validation_accuracy:.9g}"
+        )
+        log.write(f"  summary {summary}\n")
+        log.flush()
+        print(f"{epoch_header} {summary}", flush=True)
     return params
 
 
@@ -226,45 +238,55 @@ def main():
         )
     train = datasets["train"]
     structure = build_graph(train[0].shape[1], train[1].shape[1], config)
-    params = train_encoder(
-        train,
-        datasets["validation"],
-        config,
-        structure,
-        epochs,
-        args.seed,
-        directory / "training_log.txt",
-    )
-    params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
-    features = frozen_features(params, structure, train, args.seed, config.batch_size)
-    if not np.isfinite(features).all():
-        raise FloatingPointError("Nonfinite encoder features.")
-    np.save(directory / "encoder_features.npy", features, allow_pickle=False)
-    test = datasets["test"]
-    scores = evaluate(
-        params,
-        structure,
-        evaluation_batches(test, config.batch_size),
-        {},
-        jax.random.fold_in(jax.random.PRNGKey(args.seed), 9),
-    )
-    report = {name: float(value) for name, value in scores.items()}
-    if not all(math.isfinite(value) for value in report.values()):
-        raise FloatingPointError("Nonfinite test metrics.")
-    _write_json(
-        directory / "encoder_manifest.json",
-        {
-            "dataset": args.dataset,
-            "split_sha256": split,
-            "checkpoint_sha256": checkpoint_hash,
-            "features_sha256": _fingerprint([features]),
-            "shape": list(features.shape),
-            "seed": args.seed,
-            "epochs": epochs,
-            "test": report,
-        },
-    )
-    print(f"Test accuracy {report['accuracy']:.2%}. Saved encoder to {directory}")
+    with (directory / "training_log.txt").open("a", encoding="utf-8") as log:
+        lock_training_log(log)
+        if log.tell():
+            log.write("\n")
+        log.write(
+            f"run_started={datetime.now(UTC).isoformat()} seed={args.seed} epochs={epochs}\n"
+        )
+        log.flush()
+        params = train_encoder(
+            train,
+            datasets["validation"],
+            config,
+            structure,
+            epochs,
+            args.seed,
+            log,
+        )
+        params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
+        features = frozen_features(
+            params, structure, train, args.seed, config.batch_size
+        )
+        if not np.isfinite(features).all():
+            raise FloatingPointError("Nonfinite encoder features.")
+        np.save(directory / "encoder_features.npy", features, allow_pickle=False)
+        test = datasets["test"]
+        scores = evaluate(
+            params,
+            structure,
+            evaluation_batches(test, config.batch_size),
+            {},
+            jax.random.fold_in(jax.random.PRNGKey(args.seed), 9),
+        )
+        report = {name: float(value) for name, value in scores.items()}
+        if not all(math.isfinite(value) for value in report.values()):
+            raise FloatingPointError("Nonfinite test metrics.")
+        _write_json(
+            directory / "encoder_manifest.json",
+            {
+                "dataset": args.dataset,
+                "split_sha256": split,
+                "checkpoint_sha256": checkpoint_hash,
+                "features_sha256": _fingerprint([features]),
+                "shape": list(features.shape),
+                "seed": args.seed,
+                "epochs": epochs,
+                "test": report,
+            },
+        )
+        print(f"Test accuracy {report['accuracy']:.2%}. Saved encoder to {directory}")
 
 
 if __name__ == "__main__":
