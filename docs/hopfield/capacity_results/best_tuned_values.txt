@@ -1,0 +1,112 @@
+{
+  "dataset": "fashion-mnist",
+  "split_sha256": "1d08975115125cb1a79eb7f00909d6e2322fa0afc676f06396942f5d4ecceb4e",
+  "config": {
+    "seeds": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "pretrain_epochs": 20,
+    "adaptation_epochs": 20,
+    "batch_size": 32,
+    "hidden_widths": [
+      256,
+      64
+    ],
+    "infer_steps": 20,
+    "eta_infer": 0.025,
+    "learning_rate": 0.0001,
+    "weight_decay": 0.1,
+    "prototypes_per_class": 4,
+    "memory_strength": 0.25,
+    "beta": 2.0,
+    "ema_alpha": 0.25,
+    "gamma": 0.5,
+    "process_noise": 0.25,
+    "noise_floor": 1.0,
+    "initial_uncertainty": 1.0,
+    "storkey_learning_rate": 0.001,
+    "storkey_weight_decay": 0.1,
+    "stability_window": 5,
+    "stability_drift_limit": 0.01,
+    "stability_fluctuation_limit": 0.01,
+    "smoke": false,
+    "hidden_activation": "tanh",
+    "memory_layers": [
+      "hidden2"
+    ]
+  },
+  "winner": {
+    "candidate": 28,
+    "mean_validation_accuracy": 0.8728,
+    "validation_accuracy_sd": 0.0026783079235467647,
+    "mean_validation_cross_entropy": 2.0406472656249997,
+    "settings": {
+      "batch_size": 32,
+      "learning_rate": 0.0001,
+      "eta_infer": 0.025,
+      "hidden_activation": "tanh"
+    }
+  },
+  "models": {
+    "jku": [
+      {
+        "study_id": "db4d56057184cf77",
+        "encoder": {
+          "dataset": "fashion-mnist",
+          "split_sha256": "1d08975115125cb1a79eb7f00909d6e2322fa0afc676f06396942f5d4ecceb4e",
+          "checkpoint_sha256": "498c819027a564d8aad898d9c6d26e905c97747f6aec8aaeb4babc88274aaff9",
+          "seed": 0,
+          "inference_steps": 12,
+          "batch_size": 32,
+          "eta_infer": 0.025,
+          "hidden_activation": "tanh"
+        },
+        "settings": {
+          "beta": 1.0,
+          "memory_strength": 0.25,
+          "retrieval_steps": 2,
+          "lookup_learning_rate": 0.01,
+          "lookup_weight_decay": 0.0
+        },
+        "validation_accuracy": 0.8756,
+        "validation_cross_entropy": 1.9410271484375
+      },
+      {
+        "study_id": "ca846fe610161213",
+        "encoder": {
+          "dataset": "fashion-mnist",
+          "split_sha256": "1d08975115125cb1a79eb7f00909d6e2322fa0afc676f06396942f5d4ecceb4e",
+          "initial_checkpoint_sha256": "2cb8d6e5f0e4e99d64bb0ec0bb135490f7df429bb35050af1c00e7977ab267d3",
+          "variant": "hidden_state_attractor",
+          "memory_layers": [
+            "hidden1",
+            "hidden2"
+          ],
+          "warmup_epochs": 1,
+          "prototype_seeding": "kmeans++",
+          "prototype_count": 40,
+          "prototype_candidate_limit": 2048,
+          "seed": 0,
+          "inference_steps": 12,
+          "batch_size": 32,
+          "eta_infer": 0.025,
+          "hidden_activation": "tanh",
+          "learning_rate": 0.0001,
+          "weight_decay": 0.1
+        },
+        "settings": {
+          "beta": 2.0,
+          "memory_strength": 0.25,
+          "retrieval_steps": 1,
+          "lookup_learning_rate": 0.01,
+          "lookup_weight_decay": 0.1
+        },
+        "validation_accuracy": 0.7926,
+        "validation_cross_entropy": 3.2212767578125
+      }
+    ]
+  }
+}

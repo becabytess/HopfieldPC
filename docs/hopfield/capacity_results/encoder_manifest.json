@@ -1,0 +1,60 @@
+{
+  "dataset": "fashion-mnist",
+  "split_sha256": "1d08975115125cb1a79eb7f00909d6e2322fa0afc676f06396942f5d4ecceb4e",
+  "checkpoint_sha256": "3025b6033f7badb95407fcaf4e979ff82aa80ae73722b09ac6c9a86e67e90cb0",
+  "initial_checkpoint_sha256": "2cb8d6e5f0e4e99d64bb0ec0bb135490f7df429bb35050af1c00e7977ab267d3",
+  "features_sha256": "64f73df5bb74a129a3afbbecf7a5e695d902adad6e9552cf078f1204d2388922",
+  "shape": [
+    55000,
+    64
+  ],
+  "seed": 0,
+  "epochs": 50,
+  "config": {
+    "seeds": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "pretrain_epochs": 20,
+    "adaptation_epochs": 20,
+    "batch_size": 32,
+    "hidden_widths": [
+      256,
+      64
+    ],
+    "infer_steps": 12,
+    "eta_infer": 0.025,
+    "learning_rate": 0.0001,
+    "weight_decay": 0.1,
+    "prototypes_per_class": 4,
+    "memory_strength": 0.25,
+    "beta": 2.0,
+    "ema_alpha": 0.25,
+    "gamma": 0.5,
+    "process_noise": 0.25,
+    "noise_floor": 1.0,
+    "initial_uncertainty": 1.0,
+    "storkey_learning_rate": 0.001,
+    "storkey_weight_decay": 0.1,
+    "stability_window": 5,
+    "stability_drift_limit": 0.01,
+    "stability_fluctuation_limit": 0.01,
+    "smoke": false,
+    "hidden_activation": "tanh",
+    "memory_layers": [
+      "hidden2"
+    ]
+  },
+  "training_time_s": 91.73282689531334,
+  "inference_steps": 12,
+  "tuning_inference_steps": 20,
+  "test": {
+    "target_energy": 2.0450486328125,
+    "accuracy": 0.8701,
+    "cross_entropy": 2.0450486328125,
+    "perplexity": 7.729535102844238,
+    "energy": -602.64055
+  }
+}
