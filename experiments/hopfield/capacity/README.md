@@ -70,68 +70,82 @@ epoch.
 
 ## Tune and train JKU independently
 
-After baseline training, run these commands from the repository root.
+The baseline captures its weights before the first optimizer update and
+saves them to fabricpc_initial.npz with a checksum in encoder_manifest.json.
+If you have an older baseline run, run baseline_mnist_training.py once to
+capture the initial checkpoint. Both JKU variants verify and load exactly
+that snapshot.
 
 ```bash
 python experiments/hopfield/capacity/tune_jku.py
-python experiments/hopfield/capacity/jku_training.py
+python experiments/hopfield/capacity/jku_hidden_state_attractor_training.py
+python experiments/hopfield/capacity/jku_readout_training.py
 ```
 
-Both commands load the saved FabricPC encoder and use its selected batch
-size, inference learning rate, and hidden activation. JKU trains a lookup
-table at hidden2 with four initial prototypes per training class. It keeps
-the encoder projections frozen and uses the capacity experiment's 12
-predictive-coding inference steps. JKU retrieval passes are configured
-separately.
+The readout variant attaches a JKU attractor to hidden2. The hidden-state
+attractor variant attaches one to each hidden layer. Both start at the
+baseline's initial weights and use the baseline's batch order, optimizer
+settings, and inference budget. Epoch 1 trains the plain FabricPC graph.
+At the start of epoch 2, we settle a seeded sample of up to 2,048 training
+inputs with only pixels clamped. Then k-means++ seeding chooses 40 actual
+latents per memory layer by favoring points far from the prototypes already
+chosen. The prototype initializer uses input features alone.
 
-The shared prototype-reader ranges and JKU optimizer ranges are defined in
-tuning_ranges.py. The tuner uses the encoder's seed and screens 20 candidates
-for 3 epochs. It advances five candidates to 8 epochs and two to 20 epochs.
-Each candidate starts from the same encoder and prototype initialization.
+During PC inference, each active memory recalls from the current latent
+and adds a local pull toward the recall at every inference step. The table
+stays fixed while the states settle. After inference, each table takes an
+AdamW step on its layer's squared recall error, differentiating through
+the local retrieval passes at fixed settled latents. The network weights
+continue to learn from their local prediction errors with the same
+optimizer state carried over from warm-up.
+
+The shared prototype-reader ranges and JKU optimizer ranges are in
+tuning_ranges.py. The tuner runs on the hidden-state attractor with the
+baseline seed and screens 50 candidates for 3 memory epochs after warm-up.
+These cover all 45 combinations of beta, retrieval steps, and lookup weight
+decay, plus five trials varying
+strength or lookup learning rate. Use --full-grid to screen all 540
+combinations. Five candidates advance to 8 memory epochs and two to 20.
 Validation accuracy ranks the candidates, with validation cross-entropy as
-the tie-breaker.
+the tie-breaker. Every candidate starts from the same warm-up state.
 
-Trial results are saved in models/jku/tuning within the run directory.
-The tuner adds each new selection to models.jku inside the shared
-best_tuned_values.txt. It preserves the FabricPC selection and earlier JKU
-selections. The standalone trainer uses the latest selection matching the
-current encoder. It defaults to 20 epochs and writes jku_training_log.txt,
-jku_checkpoint.npz, and jku_metrics.json under models/jku. The log and
-terminal progress use the same layout and batch schedule as the baseline.
-Use --smoke on both commands with a smoke encoder for a quick check.
+The tuner stores its trials under models/jku/hidden_state_attractor/tuning
+and adds each new selection to models.jku inside best_tuned_values.txt.
+Both trainers use the winning hidden-state attractor settings for the
+matching baseline and can run in either order after tuning. Each trainer
+defaults to the baseline's total epoch count, including warm-up. Smoke mode
+uses the same one-epoch warm-up with short trials and fewer examples.
+
+Each variant appends its own jku_training_log.txt and saves its own
+jku_checkpoint.npz and jku_metrics.json under models/jku/<variant>. At
+completion, each trainer writes its own row to model_comparison.csv in
+the run directory. A rerun updates that variant's row for the same baseline.
+The tuning_study_id column identifies the shared hyperparameter selection.
 
 ## Compare classifiers
-
-After baseline training, run the classifier comparison on the saved encoder.
 
 ```bash
 python experiments/hopfield/capacity/compare_models.py
 ```
 
-The comparison saves model_comparison.csv in the run directory. It includes
-FabricPC, the fixed bank, both frozen and trained JKU, Storkey, EMA,
-momentum, Kalman, and hybrid. Each row identifies the method, variant, seed,
-and encoder checkpoint. Use --methods to run a subset. Repeating the same
-comparison reuses completed rows, while a different checkpoint or budget
-gets a separate comparison_id.
+The comparison updates the same model_comparison.csv. It loads the
+independently saved JKU variants when their checkpoints are available.
+It also includes FabricPC, the fixed bank, Storkey, EMA, momentum, Kalman,
+and hybrid. Each row identifies the method, variant, seed, checkpoint, and
+initial checkpoint where available. Use --methods to run a subset.
 
-All memory models share the saved encoder and the benchmark's memory
-settings. The explicit banks start with four training prototypes per class.
-If a matching standalone JKU run exists, its saved metrics supply the tuned
-JKU row in model_comparison.csv.
-Adaptive arms fit memory for 20 epochs by default. The smoke preset uses
-one memory epoch. Use --adaptation-epochs to override this budget.
+The baseline and the two JKU variants share the same initial checkpoint.
+The other memory controls use the existing frozen-encoder protocol and fit
+memory for 20 epochs by default. The smoke preset uses one memory epoch.
+Use --adaptation-epochs to override the frozen-method budget.
 
-Train, validation, and test accuracy are fractions computed from the final
-classifier with free labels on the same Fashion-MNIST splits. Model energy
-is the shared predictive-coding energy per example on the validation split
-with labels clamped. This matches the frozen-memory benchmark's PC energy
-column. It isolates the prediction energy shared by the models.
-
-Training times are in seconds and cover synchronized training steps after
-batch placement, including first-step compilation. Encoder and memory
-fitting times are recorded separately. The total is their sum. Older encoder
-checkpoints can be compared. Their encoder training time and total are blank.
+Train, validation, and test accuracy are fractions computed with class
+labels free on the same splits. Model energy is the shared predictive-coding
+energy per validation example with labels clamped. Training times cover
+synchronized training steps in seconds. For the JKU variants, the total is
+from the standalone run, and the warm-up and joint fitting times are in
+jku_metrics.json. The CSV's separate encoder and memory times apply to the
+frozen-encoder runs. Older checkpoints retain blank encoder training times.
 
 ## Recall protocol
 
@@ -163,6 +177,6 @@ A blank value indicates that every tested N missed the cutoff. A passing
 
 For a quick check, add --smoke to each tuning, training, recall, and
 plotting command. The loader command needs no flags.
-Smoke mode uses outputs/hopfield_capacity/fashion_smoke, one training
-epoch, and 80 training examples. Use --help on any runner to inspect its
+Smoke mode uses outputs/hopfield_capacity/fashion_smoke, two classifier
+training epochs, and 80 training examples. Use --help on any runner to inspect its
 options.

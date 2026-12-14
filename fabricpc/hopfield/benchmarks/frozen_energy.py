@@ -412,7 +412,8 @@ def initialize_jku_memory(prototypes, config, structure, *, layer):
         return jnp.mean(JKUHopfieldLinear.memory_energy(latents, patterns, info))
 
     def update(memory, _params, settled):
-        grad = jax.grad(loss)(memory.patterns, settled.nodes[layer].z_latent)
+        latents = jax.lax.stop_gradient(settled.nodes[layer].z_latent)
+        grad = jax.grad(loss)(memory.patterns, latents)
         updates, opt_state = optimizer.update(grad, memory.opt_state, memory.patterns)
         patterns = optax.apply_updates(memory.patterns, updates)
         candidate = JKUMemoryState(patterns, opt_state, memory.version + 1)

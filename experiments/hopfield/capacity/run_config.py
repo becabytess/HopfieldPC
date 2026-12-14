@@ -5,11 +5,20 @@ from pathlib import Path
 OUTPUT_ROOT = Path(__file__).resolve().parents[3] / "outputs" / "hopfield_capacity"
 FULL_RUN_DIR = OUTPUT_ROOT / "fashion_full"
 SMOKE_RUN_DIR = OUTPUT_ROOT / "fashion_smoke"
+JKU_WARMUP_EPOCHS = 1
+JKU_PROTOTYPE_COUNT = 40
+JKU_PROTOTYPE_CANDIDATE_LIMIT = 2048
+JKU_PROTOTYPE_SEEDING = "kmeans++"
+JKU_TUNING_VARIANT = "hidden_state_attractor"
 FULL_TRAINING_EPOCHS = 50
-SMOKE_TRAINING_EPOCHS = 1
+SMOKE_TRAINING_EPOCHS = JKU_WARMUP_EPOCHS + 1
 FULL_INFERENCE_STEPS = 12
 SMOKE_INFERENCE_STEPS = 2
 PROGRESS_BATCH_INTERVAL = 500
+JKU_VARIANTS = {
+    "readout": ("hidden2",),
+    "hidden_state_attractor": ("hidden1", "hidden2"),
+}
 
 
 def inference_steps(smoke):

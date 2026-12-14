@@ -1,4 +1,4 @@
-"""Tune the JKU lookup table on the baseline encoder's validation split."""
+"""Tune the JKU hidden-state attractor on the baseline validation split."""
 
 from __future__ import annotations
 
@@ -10,39 +10,45 @@ import math
 from itertools import product
 
 import jax
-import numpy as np
 
 from fabricpc.hopfield.benchmarks import frozen_energy as benchmark
 from fabricpc.hopfield.benchmarks.fabricpc_tuning import _write_json
 
 if __package__:
-    from .baseline_mnist_training import lock_training_log
+    from .baseline_mnist_training import encoder_training_batches, lock_training_log
     from .jku_classifier import (
         check_memory_updates,
+        encoder_optimizer,
+        fit_epoch,
         initialize_jku,
-        jku_training_batches,
+        make_joint_step,
         prepare_jku,
+        tune_warmup,
     )
-    from .run_config import run_arguments, run_directory
+    from .run_config import JKU_TUNING_VARIANT, run_arguments, run_directory
     from .tuned_settings import edit_tuned_settings
     from .tuning_ranges import JKU_RANGES, PROTOTYPE_READ_RANGES
 else:
-    from baseline_mnist_training import lock_training_log
+    from baseline_mnist_training import encoder_training_batches, lock_training_log
     from jku_classifier import (
         check_memory_updates,
+        encoder_optimizer,
+        fit_epoch,
         initialize_jku,
-        jku_training_batches,
+        make_joint_step,
         prepare_jku,
+        tune_warmup,
     )
-    from run_config import run_arguments, run_directory
+    from run_config import JKU_TUNING_VARIANT, run_arguments, run_directory
     from tuned_settings import edit_tuned_settings
     from tuning_ranges import JKU_RANGES, PROTOTYPE_READ_RANGES
 
 RANGES = {**PROTOTYPE_READ_RANGES, **JKU_RANGES}
+GRID_AXES = ("beta", "retrieval_steps", "lookup_weight_decay")
 SCHEDULE = (("screen", 3, 5), ("shortlist", 8, 2), ("final", 20, 1))
 
 
-def candidate_settings(config):
+def candidate_settings(config, *, full_grid=False):
     reference = {
         "beta": 2.0,
         "memory_strength": 0.25,
@@ -54,45 +60,47 @@ def candidate_settings(config):
         name: min(values, key=lambda value: abs(value - reference[name]))
         for name, values in RANGES.items()
     }
-    if config.smoke:
+    if config.smoke and not full_grid:
         return [reference, {**reference, "retrieval_steps": 2}]
-    candidates = [reference]
+    axes = tuple(RANGES) if full_grid else GRID_AXES
+    candidates = [
+        {**reference, **dict(zip(axes, values, strict=True))}
+        for values in product(*(RANGES[name] for name in axes))
+    ]
     for name, values in RANGES.items():
+        if name in axes:
+            continue
         candidates.extend(
             {**reference, name: value} for value in values if value != reference[name]
         )
-    combinations = list(product(*RANGES.values()))
-    for index in np.random.default_rng(112).permutation(len(combinations)):
-        candidate = dict(zip(RANGES, combinations[index], strict=True))
-        if candidate not in candidates:
-            candidates.append(candidate)
-        if len(candidates) == 20:
-            break
-    return candidates
+    return [
+        reference,
+        *(candidate for candidate in candidates if candidate != reference),
+    ]
 
 
-def measure_trial(prepared, settings, epochs):
-    structure, memory, update = initialize_jku(prepared, settings)
-    settle, _ = benchmark.inference_functions(structure)
-    loader, key = jku_training_batches(prepared)
-
-    @jax.jit
-    def step(params, memory, batch, batch_key):
-        read_params = benchmark._bind_jku_patterns(params, memory)
-        state = settle(read_params, batch, batch_key, None)
-        return update(memory, params, state)
-
+def measure_trial(prepared, warmup, settings, epochs):
+    (params, opt_state), key, loader_rng, prototypes = warmup
+    structure, memory, update = initialize_jku(prepared, settings, prototypes)
+    loader, _ = encoder_training_batches(
+        prepared.datasets["train"], prepared.config, prepared.seed
+    )
+    loader.rng.bit_generator.state = loader_rng
+    step = make_joint_step(
+        prepared.backbone,
+        structure,
+        encoder_optimizer(prepared),
+        update,
+        with_progress=False,
+    )
+    state = (params, opt_state, memory)
     training_s = 0.0
     for _ in range(epochs):
-        for batch in loader:
-            key, batch_key = jax.random.split(key)
-            batch = jax.block_until_ready(jax.device_put(batch))
-            memory, seconds = benchmark._timed(
-                step, prepared.params, memory, batch, batch_key
-            )
-            training_s += seconds
+        state, key, seconds = fit_epoch(state, step, loader, key)
+        training_s += seconds
+    params, _, memory = state
     check_memory_updates(memory, epochs * len(loader))
-    read_params = benchmark._bind_jku_patterns(prepared.params, memory)
+    read_params = benchmark._bind_jku_patterns(params, memory)
     scores = benchmark.evaluate_memory(
         read_params, structure, memory, prepared.datasets["validation"], prepared.seed
     )
@@ -107,10 +115,12 @@ def measure_trial(prepared, settings, epochs):
     }
 
 
-def run_tuning(prepared):
-    candidates = candidate_settings(prepared.config)
+def run_tuning(prepared, *, full_grid=False):
+    if prepared.variant != JKU_TUNING_VARIANT:
+        raise ValueError("JKU tuning uses the hidden-state attractor variant.")
+    candidates = candidate_settings(prepared.config, full_grid=full_grid)
     schedule = (("smoke", 1, 1),) if prepared.config.smoke else SCHEDULE
-    encoder = prepared.encoder_identity()
+    encoder = prepared.tuning_identity()
     study = {
         "encoder": encoder,
         "candidates": candidates,
@@ -121,11 +131,12 @@ def run_tuning(prepared):
     study_id = hashlib.sha256(json.dumps(study, sort_keys=True).encode()).hexdigest()[
         :16
     ]
-    output = prepared.directory / "models" / "jku" / "tuning" / study_id
+    output = prepared.output / "tuning" / study_id
     cache = output / "trial_cache"
     cache.mkdir(parents=True, exist_ok=True)
     rows = []
     active = list(range(len(candidates)))
+    warmup = None
     with (output / ".tuning.lock").open("a") as lock:
         lock_training_log(lock)
         for stage, epochs, keep in schedule:
@@ -135,8 +146,12 @@ def run_tuning(prepared):
                 if path.is_file():
                     result = json.loads(path.read_text())
                 else:
+                    if warmup is None:
+                        warmup = tune_warmup(prepared)
                     try:
-                        result = measure_trial(prepared, candidates[index], epochs)
+                        result = measure_trial(
+                            prepared, warmup, candidates[index], epochs
+                        )
                     except FloatingPointError as exc:
                         result = {"status": "invalid", "reason": str(exc)}
                     _write_json(path, result)
@@ -212,9 +227,18 @@ def run_tuning(prepared):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     run_arguments(parser)
+    parser.add_argument(
+        "--variant", choices=(JKU_TUNING_VARIANT,), default=JKU_TUNING_VARIANT
+    )
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument(
+        "--full-grid", action="store_true", help="Cross all five JKU settings."
+    )
     args = parser.parse_args()
-    run_tuning(prepare_jku(run_directory(args), offline=args.offline))
+    run_tuning(
+        prepare_jku(run_directory(args), variant=args.variant, offline=args.offline),
+        full_grid=args.full_grid,
+    )
 
 
 if __name__ == "__main__":

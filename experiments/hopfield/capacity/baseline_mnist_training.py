@@ -105,35 +105,31 @@ def make_validation_accuracy(data, structure, batch_size, key):
     return measure
 
 
-def lock_training_log(log):
-    """Keep training runs in the same output directory from interleaving."""
+def lock_training_log(log, *, blocking=False):
+    """Serialize writes to a shared run file."""
     try:
         if os.name == "nt":
-            from msvcrt import LK_NBLCK, locking
+            from msvcrt import LK_LOCK, LK_NBLCK, locking
 
             log.seek(0)
-            locking(log.fileno(), LK_NBLCK, 1)
+            locking(log.fileno(), LK_LOCK if blocking else LK_NBLCK, 1)
         else:
             from fcntl import LOCK_EX, LOCK_NB, flock
 
-            flock(log.fileno(), LOCK_EX | LOCK_NB)
+            flock(log.fileno(), LOCK_EX if blocking else LOCK_EX | LOCK_NB)
     except OSError as exc:
         raise RuntimeError(f"Could not lock {log.name}: {exc}") from exc
     log.seek(0, os.SEEK_END)
 
 
-def train_encoder(data, validation, config, structure, epochs, seed, log):
-    key = jax.random.PRNGKey(seed)
-    params = initialize_params(structure, key)
-    optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
-    opt_state = optimizer.init(params)
-    measure_validation = make_validation_accuracy(
-        validation, structure, config.batch_size, jax.random.fold_in(key, 10)
-    )
-    key = jax.random.fold_in(key, 2)
+def encoder_training_batches(data, config, seed):
     loader = PretrainingBatches(
         data, config.batch_size, np.random.SeedSequence([seed, 1])
     )
+    return loader, jax.random.fold_in(jax.random.PRNGKey(seed), 2)
+
+
+def make_encoder_step(structure, optimizer):
     train_step = partial(
         train_step_with_history,
         structure=structure,
@@ -154,9 +150,24 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
             correct.sum() / weights.sum(),
         )
 
-    (params, _), training_s = train_with_progress(
-        (params, opt_state),
-        step,
+    return step
+
+
+def train_encoder(
+    data, validation, config, structure, epochs, seed, log, *, initial_params=None
+):
+    key = jax.random.PRNGKey(seed)
+    if initial_params is None:
+        initial_params = initialize_params(structure, key)
+    optimizer = optax.adamw(config.learning_rate, weight_decay=config.weight_decay)
+    opt_state = optimizer.init(initial_params)
+    measure_validation = make_validation_accuracy(
+        validation, structure, config.batch_size, jax.random.fold_in(key, 10)
+    )
+    loader, key = encoder_training_batches(data, config, seed)
+    (params, _), training_s, _ = train_with_progress(
+        (initial_params, opt_state),
+        make_encoder_step(structure, optimizer),
         loader,
         lambda state: measure_validation(state[0]),
         config,
@@ -168,11 +179,22 @@ def train_encoder(data, validation, config, structure, epochs, seed, log):
 
 
 def train_with_progress(
-    state, step, loader, measure_validation, config, epochs, key, log
+    state,
+    step,
+    loader,
+    measure_validation,
+    config,
+    epochs,
+    key,
+    log,
+    *,
+    start_epoch=1,
+    end_epoch=None,
 ):
     batch_total = len(loader)
     training_s = 0.0
-    for epoch in range(1, epochs + 1):
+    stop = epochs if end_epoch is None else end_epoch
+    for epoch in range(start_epoch, stop + 1):
         epoch_header = f"epoch={epoch}/{epochs}"
         log.write(epoch_header + "\n")
         log.flush()
@@ -230,7 +252,7 @@ def train_with_progress(
         log.write(f"  summary {summary}\n")
         log.flush()
         print(f"  summary {summary}", flush=True)
-    return state, training_s
+    return state, training_s, key
 
 
 def main():
@@ -281,6 +303,7 @@ def main():
                 f"selected at {tuning_infer_steps} steps.",
                 flush=True,
             )
+        initial_params = initialize_params(structure, jax.random.PRNGKey(args.seed))
         params, training_s = train_encoder(
             train,
             datasets["validation"],
@@ -289,6 +312,10 @@ def main():
             epochs,
             args.seed,
             log,
+            initial_params=initial_params,
+        )
+        _, initial_hash = _checkpoint(
+            initial_params, directory / "fabricpc_initial.npz"
         )
         params, checkpoint_hash = _checkpoint(params, directory / "fabricpc.npz")
         features = frozen_features(
@@ -314,6 +341,7 @@ def main():
                 "dataset": args.dataset,
                 "split_sha256": split,
                 "checkpoint_sha256": checkpoint_hash,
+                "initial_checkpoint_sha256": initial_hash,
                 "features_sha256": _fingerprint([features]),
                 "shape": list(features.shape),
                 "seed": args.seed,

@@ -1,4 +1,4 @@
-"""Compare trained classifiers using the same encoder and dataset splits."""
+"""Compare trained classifiers on the same dataset splits."""
 
 from __future__ import annotations
 
@@ -19,23 +19,38 @@ from fabricpc.hopfield.benchmarks import frozen_energy as benchmark
 if __package__:
     from .baseline_mnist_training import lock_training_log
     from .data_loader import load_dataset
-    from .run_config import run_arguments, run_directory
+    from .run_config import (
+        JKU_PROTOTYPE_SEEDING,
+        JKU_TUNING_VARIANT,
+        JKU_WARMUP_EPOCHS,
+        run_arguments,
+        run_directory,
+    )
 else:
     from baseline_mnist_training import lock_training_log
     from data_loader import load_dataset
-    from run_config import run_arguments, run_directory
+    from run_config import (
+        JKU_PROTOTYPE_SEEDING,
+        JKU_TUNING_VARIANT,
+        JKU_WARMUP_EPOCHS,
+        run_arguments,
+        run_directory,
+    )
 
 MODELS = {
     "fabricpc": ("fabricpc", "baseline"),
     "fixed": ("fixed", "frozen"),
     "jku_frozen": ("jku", "frozen"),
-    "jku": ("jku", "trained"),
+    "jku": ("jku", "readout"),
+    "jku_all_hidden": ("jku", "hidden_state_attractor"),
     "storkey": ("storkey", "adapted"),
     "ema": ("ema", "adapted"),
     "momentum": ("momentum", "adapted"),
     "kalman": ("kalman", "adapted"),
     "hybrid": ("hybrid", "adapted"),
 }
+JKU_MODELS = ("jku", "jku_all_hidden")
+DEFAULT_MODELS = tuple(model for model in MODELS if model != "jku_frozen")
 FIELDS = (
     "comparison_id",
     "dataset",
@@ -57,6 +72,9 @@ FIELDS = (
     "test_accuracy",
     "checkpoint_sha256",
     "split_sha256",
+    "initial_checkpoint_sha256",
+    "warmup_epochs",
+    "tuning_study_id",
 )
 
 
@@ -200,6 +218,8 @@ def compare_model(model, params, prototypes, datasets, config, manifest, compari
         ),
         checkpoint_sha256=manifest["checkpoint_sha256"],
         split_sha256=manifest["split_sha256"],
+        initial_checkpoint_sha256=manifest.get("initial_checkpoint_sha256"),
+        warmup_epochs=0,
         **scores,
     )
     print(
@@ -221,18 +241,97 @@ def write_comparison(path, rows):
         staged.replace(path)
 
 
-def saved_jku_row(directory, manifest):
-    model_dir = directory / "models" / "jku"
+def comparison_config(config, adaptation_epochs=None):
+    if adaptation_epochs is None:
+        adaptation_epochs = 1 if config.smoke else config.adaptation_epochs
+    return replace(config, adaptation_epochs=adaptation_epochs)
+
+
+def comparison_id(manifest, config):
+    identity = json.dumps(
+        {
+            "checkpoint_sha256": manifest["checkpoint_sha256"],
+            "initial_checkpoint_sha256": manifest.get("initial_checkpoint_sha256"),
+            "split_sha256": manifest["split_sha256"],
+            "seed": manifest["seed"],
+            "encoder_epochs": manifest["epochs"],
+            "encoder_training_s": manifest.get("training_time_s"),
+            "config": asdict(config),
+            "jax_version": jax.__version__,
+            "backend": jax.default_backend(),
+            "devices": [device.device_kind for device in jax.local_devices()],
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+
+def read_comparison(path):
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames not in (
+            list(FIELDS),
+            list(FIELDS[:-1]),
+            list(FIELDS[:-3]),
+        ):
+            raise ValueError(f"Unexpected comparison CSV layout in {path}.")
+        return list(reader)
+
+
+def save_comparison_rows(directory, updates):
+    path = directory / "model_comparison.csv"
+    with (directory / ".model_comparison.lock").open("a") as lock:
+        lock_training_log(lock, blocking=True)
+        rows = read_comparison(path)
+        by_model = {
+            (row["comparison_id"], row["method"], row["variant"]): row
+            for row in (*rows, *updates)
+        }
+        write_comparison(path, by_model.values())
+    return path
+
+
+def save_jku_comparison(directory, manifest, row):
+    config = comparison_config(load_encoder_config(directory, manifest))
+    group = comparison_id(manifest, config)
+    return save_comparison_rows(directory, [dict(comparison_id=group, **row)])
+
+
+def saved_jku_row(directory, manifest, config, variant):
+    model_dir = directory / "models" / "jku" / variant
     path = model_dir / "jku_metrics.json"
     if not path.is_file():
+        print(
+            f"Run jku_{variant}_training.py to add this JKU comparison.",
+            flush=True,
+        )
         return None
-    row = json.loads(path.read_text())["comparison"]
-    matches_encoder = all(
-        row[key] == manifest[key]
-        for key in ("dataset", "checkpoint_sha256", "split_sha256", "seed")
+    metrics = json.loads(path.read_text())
+    row = metrics["comparison"]
+    checkpoint = model_dir / "jku_checkpoint.npz"
+    matches_encoder = (
+        manifest.get("initial_checkpoint_sha256")
+        and all(
+            row[key] == manifest[key]
+            for key in ("dataset", "initial_checkpoint_sha256", "split_sha256", "seed")
+        )
+        and row["variant"] == variant
+        and row["warmup_epochs"] == JKU_WARMUP_EPOCHS
+        and metrics.get("prototype_seeding") == JKU_PROTOTYPE_SEEDING
+        and metrics.get("tuning_variant") == JKU_TUNING_VARIANT
+        and row.get("tuning_study_id") == metrics["study_id"]
+        and metrics.get("baseline_config") == manifest["config"]
+        and row["inference_steps"] == config.infer_steps
     )
-    if not matches_encoder or not (model_dir / "jku_checkpoint.npz").is_file():
-        raise ValueError("Run jku_training.py to save JKU metrics for this encoder.")
+    if not matches_encoder or not checkpoint.is_file():
+        raise ValueError(
+            f"Run jku_{variant}_training.py to compare with the current baseline."
+        )
+    with np.load(checkpoint, allow_pickle=False) as arrays:
+        if benchmark._fingerprint(arrays.values()) != row["checkpoint_sha256"]:
+            raise ValueError(f"JKU checkpoint does not match the metrics in {path}.")
     return row
 
 
@@ -244,12 +343,7 @@ def run_comparison(directory, models, adaptation_epochs, *, offline):
         )
     manifest = json.loads(manifest_path.read_text())
     config = load_encoder_config(directory, manifest)
-    jku_row = saved_jku_row(directory, manifest) if "jku" in models else None
-    if jku_row is not None:
-        config = replace(config, infer_steps=jku_row["inference_steps"])
-    if adaptation_epochs is None:
-        adaptation_epochs = 1 if config.smoke else config.adaptation_epochs
-    config = replace(config, adaptation_epochs=adaptation_epochs)
+    config = comparison_config(config, adaptation_epochs)
     datasets, split = load_dataset(
         manifest["dataset"], smoke=config.smoke, download=not offline
     )
@@ -263,64 +357,41 @@ def run_comparison(directory, models, adaptation_epochs, *, offline):
     params = benchmark._read_checkpoint(
         directory / "fabricpc.npz", names, tree, manifest["checkpoint_sha256"]
     )
-    identity = json.dumps(
-        {
-            "checkpoint_sha256": manifest["checkpoint_sha256"],
-            "split_sha256": split,
-            "seed": manifest["seed"],
-            "encoder_epochs": manifest["epochs"],
-            "encoder_training_s": manifest.get("training_time_s"),
-            "config": asdict(config),
-            "jax_version": jax.__version__,
-            "backend": jax.default_backend(),
-            "devices": [device.device_kind for device in jax.local_devices()],
-        },
-        sort_keys=True,
-    )
-    comparison_id = hashlib.sha256(identity.encode()).hexdigest()[:16]
+    group = comparison_id(manifest, config)
     path = directory / "model_comparison.csv"
-    with (directory / ".model_comparison.lock").open("a") as lock:
-        lock_training_log(lock)
-        rows = []
-        if path.is_file():
-            with path.open(newline="", encoding="utf-8") as stream:
-                reader = csv.DictReader(stream)
-                if reader.fieldnames != list(FIELDS):
-                    raise ValueError(f"Unexpected comparison CSV layout in {path}.")
-                rows = list(reader)
-        completed = {
-            (row["method"], row["variant"])
-            for row in rows
-            if row["comparison_id"] == comparison_id
-        }
-        if jku_row is not None:
-            rows = [
-                row
-                for row in rows
-                if (row["comparison_id"], row["method"], row["variant"])
-                != (comparison_id, "jku", "tuned")
-            ]
-            rows.append(dict(comparison_id=comparison_id, **jku_row))
-            write_comparison(path, rows)
-            print("Loaded the saved tuned JKU metrics.", flush=True)
-        pending = [
-            model
-            for model in models
-            if MODELS[model] not in completed and (model != "jku" or jku_row is None)
-        ]
-        prototypes = (
-            initial_prototypes(params, structure, train, config, manifest["seed"])
-            if any(MODELS[model][0] not in ("fabricpc", "storkey") for model in pending)
-            else {}
+    completed = {
+        (row["method"], row["variant"])
+        for row in read_comparison(path)
+        if row["comparison_id"] == group
+    }
+    jku_rows = []
+    for model in models:
+        if model in JKU_MODELS:
+            row = saved_jku_row(directory, manifest, config, MODELS[model][1])
+            if row is not None:
+                jku_rows.append(dict(comparison_id=group, **row))
+    if jku_rows:
+        save_comparison_rows(directory, jku_rows)
+        for row in jku_rows:
+            print(f"Loaded saved JKU metrics for {row['variant']}.", flush=True)
+
+    pending = [
+        model
+        for model in models
+        if MODELS[model] not in completed and model not in JKU_MODELS
+    ]
+    prototypes = (
+        initial_prototypes(params, structure, train, config, manifest["seed"])
+        if any(MODELS[model][0] not in ("fabricpc", "storkey") for model in pending)
+        else {}
+    )
+    for model in pending:
+        row = compare_model(
+            model, params, prototypes, datasets, config, manifest, group
         )
-        for model in pending:
-            rows.append(
-                compare_model(
-                    model, params, prototypes, datasets, config, manifest, comparison_id
-                )
-            )
-            write_comparison(path, rows)
-    print(f"Saved comparison {comparison_id} in {path}", flush=True)
+        save_comparison_rows(directory, [row])
+    if completed or jku_rows or pending:
+        print(f"Saved comparison {group} in {path}", flush=True)
     if manifest.get("training_time_s") is None:
         print("This encoder checkpoint predates training-time recording.", flush=True)
 
@@ -328,7 +399,7 @@ def run_comparison(directory, models, adaptation_epochs, *, offline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     run_arguments(parser)
-    parser.add_argument("--methods", nargs="+", choices=MODELS, default=tuple(MODELS))
+    parser.add_argument("--methods", nargs="+", choices=MODELS, default=DEFAULT_MODELS)
     parser.add_argument("--adaptation-epochs", type=int)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
