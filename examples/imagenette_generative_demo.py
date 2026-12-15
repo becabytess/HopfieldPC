@@ -8,6 +8,11 @@ Evaluates spatial convolutional generative predictive coding on ImageNette
   - ``epc``      Error-parameterized PC (``EPCInference``)
   - ``spc``      State-based PC (``InferenceSGDNormClip``)
   - ``backprop`` End-to-end backpropagation on the identical graph
+  - ``ema``      Bottleneck ``HopfieldLinear`` with EMA bank adaptation
+  - ``kalman``   Bottleneck ``HopfieldLinear`` with Kalman uncertainty adaptation
+  - ``momentum`` Bottleneck ``HopfieldLinear`` with momentum bank adaptation
+  - ``hybrid``   Bottleneck ``HopfieldLinear`` with Kalman + momentum adaptation
+  - ``jku``      Bottleneck ``JKUHopfieldLinear`` with trainable lookup patterns
 
 Architecture (64x64x3)::
 
@@ -39,9 +44,9 @@ Usage:
     # Fast CPU smoke test (tiny slice, 1 epoch):
     python examples/imagenette_generative_demo.py --smoke
 
-    # Full Colab GPU comparison across ePC, sPC, and backprop:
-    python examples/imagenette_generative_demo.py --num_epochs 20 --eval_every 5 --track_regime 100
+    # Full Colab GPU comparison across baselines + Hopfield variants:
     python examples/imagenette_generative_demo.py --n_trials 3 --num_epochs 20 --eval_every 5
+    python examples/imagenette_generative_demo.py --solvers ema,kalman,momentum,hybrid,jku --n_trials 3 --merge
     python examples/imagenette_generative_demo.py --solvers epc --epc_eta 3e-5 --num_epochs 20 --eval_every 5 --track_regime 100
 
 
@@ -79,7 +84,7 @@ import struct
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -99,15 +104,32 @@ from fabricpc.core import (
 from fabricpc.core.inference import InferenceBase, run_inference
 from fabricpc.core.mupc import MuPCConfig
 from fabricpc.core.topology import Edge
-from fabricpc.core.types import GraphParams, GraphStructure, NodeParams
+from fabricpc.core.types import (
+    GraphParams,
+    GraphStructure,
+    NodeBuffers,
+    NodeParams,
+)
 from fabricpc.experiments.statistics import descriptive_stats, paired_ttest
 from fabricpc.graph_assembly import TaskMap, graph
 from fabricpc.graph_initialization import initialize_params
 from fabricpc.graph_initialization.state_initializer import initialize_graph_state
+from fabricpc.hopfield import (
+    HopfieldEMAConfig,
+    HopfieldHybridConfig,
+    HopfieldKalmanConfig,
+    HopfieldMomentumConfig,
+    initialize_hopfield_ema,
+    initialize_hopfield_hybrid,
+    initialize_hopfield_kalman,
+    initialize_hopfield_momentum,
+)
 from fabricpc.nodes import (
     AvgPool,
     ConvNode,
+    HopfieldLinear,
     IdentityNode,
+    JKUHopfieldLinear,
     Linear,
     NodeBase,
     Upsample,
@@ -127,9 +149,28 @@ def parse_args():
     parser.add_argument(
         "--solvers",
         type=str,
-        default="epc,spc,backprop",
-        help="Comma-separated solvers to run from {epc,spc,backprop}",
+        default="epc,spc,backprop,ema,kalman,momentum,hybrid,jku",
+        help=(
+            "Comma-separated arms from "
+            "{epc,spc,backprop,ema,kalman,momentum,hybrid,jku}"
+        ),
     )
+    parser.add_argument(
+        "--hopfield_solver",
+        type=str,
+        default="epc",
+        choices=["epc", "spc"],
+        help="PC solver used for the Hopfield arms (default: epc)",
+    )
+    parser.add_argument("--hopfield_prototypes", type=int, default=40)
+    parser.add_argument("--hopfield_strength", type=float, default=0.25)
+    parser.add_argument("--hopfield_beta", type=float, default=2.0)
+    parser.add_argument("--hopfield_alpha", type=float, default=0.25)
+    parser.add_argument("--hopfield_gamma", type=float, default=0.5)
+    parser.add_argument("--hopfield_process_noise", type=float, default=0.25)
+    parser.add_argument("--hopfield_noise_floor", type=float, default=1.0)
+    parser.add_argument("--hopfield_initial_uncertainty", type=float, default=1.0)
+    parser.add_argument("--jku_retrieval_steps", type=int, default=1)
     parser.add_argument("--num_epochs", type=int, default=20)
     parser.add_argument(
         "--eval_every",
@@ -191,7 +232,52 @@ def parse_args():
 # ---------------------------------------------------------------------------
 
 
-def _encoder_nodes_and_edges(image_size: int, latent_dim: int):
+def _make_bottleneck_node(
+    latent_dim: int,
+    hopfield_variant: Optional[str],
+    args=None,
+) -> NodeBase:
+    w_init = MuPCInitializer()
+    act = TanhActivation()
+    if hopfield_variant is None:
+        return Linear(
+            shape=(latent_dim,),
+            flatten_input=True,
+            activation=act,
+            weight_init=w_init,
+            name="bottleneck",
+        )
+    if hopfield_variant in ("ema", "kalman", "momentum", "hybrid"):
+        return HopfieldLinear(
+            shape=(latent_dim,),
+            name="bottleneck",
+            hopfield_strength=args.hopfield_strength,
+            beta=args.hopfield_beta,
+            flatten_input=True,
+            activation=act,
+            weight_init=w_init,
+        )
+    if hopfield_variant == "jku":
+        return JKUHopfieldLinear(
+            shape=(latent_dim,),
+            name="bottleneck",
+            num_patterns=args.hopfield_prototypes,
+            retrieval_steps=args.jku_retrieval_steps,
+            beta=args.hopfield_beta,
+            hopfield_strength=args.hopfield_strength,
+            flatten_input=True,
+            activation=act,
+            weight_init=w_init,
+        )
+    raise ValueError(f"Unsupported hopfield_variant={hopfield_variant!r}")
+
+
+def _encoder_nodes_and_edges(
+    image_size: int,
+    latent_dim: int,
+    hopfield_variant: Optional[str] = None,
+    args=None,
+):
     if image_size <= 0 or image_size % 16 != 0:
         raise ValueError(
             f"image_size must be a positive multiple of 16, got {image_size}"
@@ -230,13 +316,7 @@ def _encoder_nodes_and_edges(image_size: int, latent_dim: int):
         )
         prev = pool
 
-    bottleneck = Linear(
-        shape=(latent_dim,),
-        flatten_input=True,
-        activation=TanhActivation(),
-        weight_init=w_init,
-        name="bottleneck",
-    )
+    bottleneck = _make_bottleneck_node(latent_dim, hopfield_variant, args)
     nodes.append(bottleneck)
     edges.append(Edge(source=prev, target=bottleneck.slot("in")))
     return nodes, edges, input_img, bottleneck
@@ -301,10 +381,12 @@ def build_autoencoder_graph(
     image_size: int,
     latent_dim: int,
     upsample_method: str,
-    inference,
+    inference: InferenceBase,
+    hopfield_variant: Optional[str] = None,
+    args=None,
 ) -> GraphStructure:
     enc_nodes, enc_edges, input_img, bottleneck = _encoder_nodes_and_edges(
-        image_size, latent_dim
+        image_size, latent_dim, hopfield_variant=hopfield_variant, args=args
     )
     dec_nodes, dec_edges, output_img = _decoder_nodes_and_edges(
         image_size, upsample_method, bottleneck
@@ -321,7 +403,7 @@ def build_autoencoder_graph(
 def build_encoder_graph(
     image_size: int,
     latent_dim: int,
-    inference,
+    inference: InferenceBase,
 ) -> GraphStructure:
     enc_nodes, enc_edges, input_img, bottleneck = _encoder_nodes_and_edges(
         image_size, latent_dim
@@ -339,7 +421,7 @@ def build_decoder_graph(
     image_size: int,
     latent_dim: int,
     upsample_method: str,
-    inference,
+    inference: InferenceBase,
 ) -> GraphStructure:
     bottleneck_src = IdentityNode(shape=(latent_dim,), name="bottleneck")
     dec_nodes, dec_edges, output_img = _decoder_nodes_and_edges(
@@ -357,11 +439,16 @@ def build_decoder_graph(
 def slice_params(full_params: GraphParams, subgraph: GraphStructure) -> GraphParams:
     """Extract parameter slice for an encoder or decoder subgraph."""
     sliced = {}
-    for name in subgraph.nodes:
-        if subgraph.nodes[name].node_info.in_degree == 0:
+    for name, node in subgraph.nodes.items():
+        if node.node_info.in_degree == 0:
             sliced[name] = NodeParams(weights={}, biases={})
         else:
-            sliced[name] = full_params.nodes[name]
+            src_p = full_params.nodes[name]
+            valid_edges = set(node.node_info.in_edges)
+            sliced[name] = NodeParams(
+                weights={k: v for k, v in src_p.weights.items() if k in valid_edges},
+                biases=src_p.biases,
+            )
     return GraphParams(nodes=sliced)
 
 
@@ -405,11 +492,17 @@ def reconstruct_batch(
     images: np.ndarray,
     algorithm: str,
     rng_key: jax.Array,
+    node_buffers: Optional[Dict[str, NodeBuffers]] = None,
 ) -> np.ndarray:
     """Reconstruct a batch of normalized images in [-1, 1], returning [0, 1] float32."""
     clamps = build_clamps({"x": jnp.asarray(images)}, structure, clamp_target=False)
     state = initialize_graph_state(
-        structure, images.shape[0], rng_key, clamps=clamps, params=params
+        structure,
+        images.shape[0],
+        rng_key,
+        clamps=clamps,
+        params=params,
+        node_buffers=node_buffers,
     )
     if algorithm == "pc":
         state = run_inference(params, state, clamps, structure)
@@ -505,18 +598,127 @@ def make_grid(tiles: np.ndarray, pad: int = 2) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def make_solver_spec(solver_name: str, args) -> Tuple[Algorithm, InferenceBase]:
+ADAPTIVE_HOPFIELD_SOLVERS = ("ema", "kalman", "momentum", "hybrid")
+HOPFIELD_SOLVERS = (*ADAPTIVE_HOPFIELD_SOLVERS, "jku")
+ALL_SOLVERS = ("epc", "spc", "backprop", *HOPFIELD_SOLVERS)
+
+
+def make_solver_spec(
+    solver_name: str, args
+) -> Tuple[Algorithm, InferenceBase, Optional[str]]:
     if solver_name == "epc":
-        return "pc", EPCInference(eta_infer=args.epc_eta, infer_steps=args.epc_steps)
+        return (
+            "pc",
+            EPCInference(eta_infer=args.epc_eta, infer_steps=args.epc_steps),
+            None,
+        )
     if solver_name == "spc":
-        return "pc", InferenceSGDNormClip(
-            eta_infer=args.spc_eta, infer_steps=args.spc_steps
+        return (
+            "pc",
+            InferenceSGDNormClip(eta_infer=args.spc_eta, infer_steps=args.spc_steps),
+            None,
         )
     if solver_name == "backprop":
-        return "backprop", InferenceSGDNormClip(
-            eta_infer=args.spc_eta, infer_steps=args.spc_steps
+        return (
+            "backprop",
+            InferenceSGDNormClip(eta_infer=args.spc_eta, infer_steps=args.spc_steps),
+            None,
         )
-    raise ValueError(f"Unknown solver {solver_name!r}; expected epc, spc, or backprop.")
+    if solver_name in HOPFIELD_SOLVERS:
+        base_alg, base_inf, _ = make_solver_spec(args.hopfield_solver, args)
+        return base_alg, base_inf, solver_name
+    raise ValueError(f"Unknown solver {solver_name!r}; expected one of {ALL_SOLVERS}.")
+
+
+def seed_hopfield_prototypes(
+    params: GraphParams,
+    train_loader: ImageNetteLoader,
+    args,
+    inference: InferenceBase,
+    rng_key: jax.Array,
+) -> jax.Array:
+    """Encode initial training images to seed Hopfield bottleneck prototypes."""
+    collected: List[np.ndarray] = []
+    total = 0
+    for bx, _ in train_loader:
+        collected.append(bx)
+        total += bx.shape[0]
+        if total >= args.hopfield_prototypes:
+            break
+    seed_imgs = np.concatenate(collected, axis=0)
+    if seed_imgs.shape[0] < args.hopfield_prototypes:
+        reps = math.ceil(args.hopfield_prototypes / seed_imgs.shape[0])
+        seed_imgs = np.tile(seed_imgs, (reps, 1, 1, 1))
+    seed_imgs = seed_imgs[: args.hopfield_prototypes]
+
+    enc_struct = build_encoder_graph(args.image_size, args.latent_dim, inference)
+    enc_params = slice_params(params, enc_struct)
+    clamps = build_clamps({"x": jnp.asarray(seed_imgs)}, enc_struct, clamp_target=False)
+    enc_state = initialize_graph_state(
+        enc_struct, seed_imgs.shape[0], rng_key, clamps=clamps, params=enc_params
+    )
+    return jax.lax.stop_gradient(enc_state.nodes["bottleneck"].z_mu)
+
+
+def build_hopfield_train_options(
+    hopfield_variant: Optional[str],
+    init_prototypes: Optional[jax.Array],
+    args,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    if hopfield_variant not in ADAPTIVE_HOPFIELD_SOLVERS or init_prototypes is None:
+        return {}, None
+    if hopfield_variant == "ema":
+        return (
+            {
+                "hopfield_ema": HopfieldEMAConfig(
+                    node_name="bottleneck", alpha=args.hopfield_alpha
+                ),
+                "hopfield_ema_state": initialize_hopfield_ema(init_prototypes),
+            },
+            "hopfield_ema_state",
+        )
+    if hopfield_variant == "momentum":
+        return (
+            {
+                "hopfield_momentum": HopfieldMomentumConfig(
+                    node_name="bottleneck", gamma=args.hopfield_gamma
+                ),
+                "hopfield_momentum_state": initialize_hopfield_momentum(
+                    init_prototypes
+                ),
+            },
+            "hopfield_momentum_state",
+        )
+    if hopfield_variant == "kalman":
+        return (
+            {
+                "hopfield_kalman": HopfieldKalmanConfig(
+                    node_name="bottleneck",
+                    process_noise=args.hopfield_process_noise,
+                    noise_floor=args.hopfield_noise_floor,
+                ),
+                "hopfield_kalman_state": initialize_hopfield_kalman(
+                    init_prototypes,
+                    initial_uncertainty=args.hopfield_initial_uncertainty,
+                ),
+            },
+            "hopfield_kalman_state",
+        )
+    return (
+        {
+            "hopfield_hybrid": HopfieldHybridConfig(
+                node_name="bottleneck",
+                gamma=args.hopfield_gamma,
+                process_noise=args.hopfield_process_noise,
+                noise_floor=args.hopfield_noise_floor,
+            ),
+            "hopfield_hybrid_state": initialize_hopfield_hybrid(
+                init_prototypes,
+                initial_uncertainty=args.hopfield_initial_uncertainty,
+            ),
+        },
+        "hopfield_hybrid_state",
+    )
 
 
 def run_single_trial(
@@ -528,7 +730,7 @@ def run_single_trial(
     out_dir: Path,
     save_visuals: bool,
 ) -> Tuple[Dict, Optional[np.ndarray]]:
-    algorithm, inference = make_solver_spec(solver_name, args)
+    algorithm, inference, hopfield_variant = make_solver_spec(solver_name, args)
     trial_seed = args.seed + trial_idx * 1000
     master_key = jax.random.PRNGKey(trial_seed)
     init_key, train_key, eval_key, probe_key, sample_key = jax.random.split(
@@ -540,8 +742,42 @@ def run_single_trial(
         latent_dim=args.latent_dim,
         upsample_method=args.upsample,
         inference=inference,
+        hopfield_variant=hopfield_variant,
+        args=args,
     )
     params = initialize_params(structure, init_key)
+
+    init_prototypes = None
+    if hopfield_variant is not None:
+        seed_loader = ImageNetteLoader(
+            split=args.train_split,
+            batch_size=min(args.batch_size, args.hopfield_prototypes),
+            image_size=args.image_size,
+            task="generative",
+            shuffle=False,
+            normalize_mean=0.5,
+            normalize_std=0.5,
+        )
+        init_prototypes = seed_hopfield_prototypes(
+            params, seed_loader, args, inference, sample_key
+        )
+        if hopfield_variant == "jku":
+            params = GraphParams(
+                nodes={
+                    **params.nodes,
+                    "bottleneck": JKUHopfieldLinear.with_patterns(
+                        params.nodes["bottleneck"], init_prototypes
+                    ),
+                }
+            )
+    hopfield_kwargs, bank_state_attr = build_hopfield_train_options(
+        hopfield_variant, init_prototypes, args
+    )
+    init_node_buffers: Optional[Dict[str, NodeBuffers]] = None
+    if bank_state_attr is not None:
+        init_bank = hopfield_kwargs[bank_state_attr]
+        init_node_buffers = {"bottleneck": init_bank.node_buffers()}
+
     n_params = sum(p.size for p in jax.tree_util.tree_leaves(params))
     n_vis = min(8, sample_val_x.shape[0])
 
@@ -554,7 +790,12 @@ def run_single_trial(
                 clamp_target=True,
             )
             probe_state = initialize_graph_state(
-                structure, n_vis, probe_key, clamps=probe_clamps, params=params
+                structure,
+                n_vis,
+                probe_key,
+                clamps=probe_clamps,
+                params=params,
+                node_buffers=init_node_buffers,
             )
             spec = epsilon_spectrum(params, probe_state, probe_clamps, structure)
             print(f"Init ePC spectrum/regime: {inference.regime(spec)}")
@@ -588,6 +829,11 @@ def run_single_trial(
         if args.eval_every > 0 and (
             epoch_num % args.eval_every == 0 or epoch_num == args.num_epochs
         ):
+            eval_buffers = None
+            if bank_state_attr is not None:
+                eval_buffers = {
+                    "bottleneck": getattr(ctx, bank_state_attr).node_buffers()
+                }
             m = evaluate(
                 ctx.params,
                 structure,
@@ -596,6 +842,7 @@ def run_single_trial(
                 jax.random.fold_in(eval_key, epoch_num),
                 algorithm=algorithm,
                 metrics=GENERATIVE_METRICS,
+                node_buffers=eval_buffers,
             )
             val_psnr = m["psnr"]
             history.append(
@@ -637,10 +884,15 @@ def run_single_trial(
         verbose=(trial_idx == 0),
         iter_callback=probe.on_iter if probe is not None else None,
         epoch_callback=epoch_cb,
+        **hopfield_kwargs,
     )
     train_time = time.time() - t0
     if probe is not None:
         print(probe.summary())
+
+    final_buffers: Optional[Dict[str, NodeBuffers]] = None
+    if bank_state_attr is not None:
+        final_buffers = {"bottleneck": getattr(result, bank_state_attr).node_buffers()}
 
     eval_metrics = evaluate(
         result.params,
@@ -650,6 +902,7 @@ def run_single_trial(
         eval_key,
         algorithm=algorithm,
         metrics=GENERATIVE_METRICS,
+        node_buffers=final_buffers,
     )
     print(
         f"Trial {trial_idx + 1} ({solver_name}): "
@@ -662,7 +915,12 @@ def run_single_trial(
     recon_01 = None
     if save_visuals:
         recon_01 = reconstruct_batch(
-            result.params, structure, sample_val_x[:n_vis], algorithm, eval_key
+            result.params,
+            structure,
+            sample_val_x[:n_vis],
+            algorithm,
+            eval_key,
+            node_buffers=final_buffers,
         )
         np.save(out_dir / f"recon_{solver_name}.npy", recon_01)
         if n_vis >= 2:
@@ -680,7 +938,7 @@ def run_single_trial(
             save_rgb_png(make_grid(interp_tiles), interp_path)
             print(f"Saved latent interpolation grid: {interp_path}")
 
-    trial_record = {
+    trial_record: Dict[str, object] = {
         "trial": trial_idx,
         "seed": trial_seed,
         "algorithm": algorithm,
@@ -691,6 +949,10 @@ def run_single_trial(
         "n_params": n_params,
         "history": history,
     }
+    if hopfield_variant is not None:
+        trial_record["hopfield_solver"] = args.hopfield_solver
+        if bank_state_attr is not None:
+            trial_record["bank_version"] = int(getattr(result, bank_state_attr).version)
     return trial_record, recon_01
 
 
@@ -701,12 +963,13 @@ def main():
         args.n_trials = 1
         args.eval_every = 1
         args.batch_size = 16
+        args.hopfield_prototypes = min(args.hopfield_prototypes, 16)
         args.train_split = "train[:32]"
         args.val_split = "validation[:16]"
 
     solvers = [s.strip().lower() for s in args.solvers.split(",") if s.strip()]
     if not solvers:
-        raise ValueError("--solvers must select at least one of epc, spc, backprop.")
+        raise ValueError(f"--solvers must select at least one of {ALL_SOLVERS}.")
     for s in solvers:
         make_solver_spec(s, args)
     if args.image_size <= 0 or args.image_size % 16 != 0:
@@ -724,9 +987,34 @@ def main():
         ("--epc_steps", args.epc_steps),
         ("--spc_eta", args.spc_eta),
         ("--spc_steps", args.spc_steps),
+        ("--hopfield_prototypes", args.hopfield_prototypes),
+        ("--hopfield_beta", args.hopfield_beta),
+        ("--hopfield_noise_floor", args.hopfield_noise_floor),
+        ("--jku_retrieval_steps", args.jku_retrieval_steps),
     ):
         if val <= 0:
             raise ValueError(f"{flag} must be positive, got {val}")
+    if args.hopfield_strength < 0:
+        raise ValueError(
+            f"--hopfield_strength must be >= 0, got {args.hopfield_strength}"
+        )
+    if not 0 < args.hopfield_alpha <= 1:
+        raise ValueError(
+            f"--hopfield_alpha must be in (0, 1], got {args.hopfield_alpha}"
+        )
+    if not 0 <= args.hopfield_gamma < 1:
+        raise ValueError(
+            f"--hopfield_gamma must be in [0, 1), got {args.hopfield_gamma}"
+        )
+    if args.hopfield_process_noise < 0:
+        raise ValueError(
+            f"--hopfield_process_noise must be >= 0, got {args.hopfield_process_noise}"
+        )
+    if args.hopfield_initial_uncertainty < 0:
+        raise ValueError(
+            "--hopfield_initial_uncertainty must be >= 0, got "
+            f"{args.hopfield_initial_uncertainty}"
+        )
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -806,16 +1094,18 @@ def main():
             f"{time_str}"
         )
 
-    if "backprop" in summary and summary["backprop"]["n_trials"] >= 2:
-        print("\n=== Paired Comparisons vs Backprop (PSNR dB) ===")
-        bp_psnr = np.array([r["val_psnr_db"] for r in summary["backprop"]["trials"]])
+    for ref_name in ("backprop", args.hopfield_solver):
+        if ref_name not in summary or summary[ref_name]["n_trials"] < 2:
+            continue
+        print(f"\n=== Paired Comparisons vs {ref_name} (PSNR dB) ===")
+        ref_psnr = np.array([r["val_psnr_db"] for r in summary[ref_name]["trials"]])
         for solver_name, entry in summary.items():
-            if solver_name == "backprop" or entry["n_trials"] != len(bp_psnr):
+            if solver_name == ref_name or entry["n_trials"] != len(ref_psnr):
                 continue
             s_psnr = np.array([r["val_psnr_db"] for r in entry["trials"]])
-            ttest = paired_ttest(s_psnr, bp_psnr)
+            ttest = paired_ttest(s_psnr, ref_psnr)
             print(
-                f"  {solver_name} - backprop: delta={ttest.mean_difference:+.3f} dB, "
+                f"  {solver_name} - {ref_name}: delta={ttest.mean_difference:+.3f} dB, "
                 f"t={ttest.t_statistic:.3f}, p={ttest.p_value:.4f} "
                 f"({'*' if ttest.significant_at_05 else 'ns'})"
             )
