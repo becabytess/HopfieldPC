@@ -52,16 +52,33 @@ Usage:
 
 Results (Colab T4 GPU, ImageNette 64x64, upsample=bilinear, 20 epochs, n_trials=3, seeds 42/1042/2042)
 -----------------------------------------------------------------------------------------------------
-Multi-seed comparison across solvers (1,006,083 parameters, 19 nodes; Mean +/- SE):
+Multi-seed comparison across solvers (19 nodes; 1,006,083 params, jku=1,011,203; Mean +/- SE).
+Hopfield arms use ``--hopfield_solver epc`` (40 prototypes, beta=2.0, strength=0.25):
 
     solver    infer_eta  infer_steps  PSNR (dB)        MSE                 train time
     backprop  —          —            16.30 +/- 0.01   0.02345 +/- 0.00007  117.6 +/- 5.1s
     epc       3e-5       5            15.20 +/- 0.02   0.03020 +/- 0.00017  433.2 +/- 5.1s
+    jku       3e-5       5            15.20 +/- 0.01   0.03021 +/- 0.00005  442.9 +/- 12.5s
+    momentum  3e-5       5            15.19 +/- 0.03   0.03028 +/- 0.00019  454.1 +/- 11.4s
+    kalman    3e-5       5            15.19 +/- 0.03   0.03029 +/- 0.00018  440.0 +/- 7.8s
+    ema       3e-5       5            15.19 +/- 0.02   0.03029 +/- 0.00015  438.7 +/- 3.8s
+    hybrid    3e-5       5            15.19 +/- 0.03   0.03029 +/- 0.00018  445.5 +/- 8.6s
     spc       0.1        20           11.29 +/- 0.21   0.07439 +/- 0.00351 1205.2 +/- 9.2s
 
-Paired t-tests vs backprop (n=3):
-- epc - backprop: -1.098 dB (t = -38.317, p = 0.0007)
-- spc - backprop: -5.004 dB (t = -25.191, p = 0.0016)
+Paired t-tests (n=3):
+- vs backprop: epc -1.098 dB (t=-38.32, p=0.0007); jku -1.100 dB (p=0.0001);
+  momentum -1.109 dB (p=0.0009); kalman -1.111 dB (p=0.0008); hybrid -1.112 dB (p=0.0008);
+  ema -1.112 dB (p=0.0006); spc -5.004 dB (t=-25.19, p=0.0016).
+- vs plain epc: jku -0.002 dB (t=-0.11, p=0.9204, ns); momentum -0.011 dB (t=-2.68, p=0.1158, ns);
+  kalman -0.013 dB (t=-4.11, p=0.0545, ns); hybrid -0.014 dB (t=-4.22, p=0.0519, ns);
+  ema -0.014 dB (t=-5.69, p=0.0295).
+
+Hopfield comparison findings:
+- All 4 adaptive-bank methods (EMA, Kalman, Momentum, Hybrid) completed 2,960 updates cleanly
+  with <5% runtime overhead over plain ePC, clustering within -0.011 to -0.014 dB of plain ePC
+  under epc's stable backprop-like regime (f_bar=0.00 at epc_eta=3e-5, T=5).
+- JKU (trainable lookup table, 1 retrieval step) matched plain ePC (15.20 dB, p=0.9204) with the
+  lowest cross-seed SE (0.007 dB) among all PC solvers.
 
 Single-seed RegimeProbe comparison (seed=42, epc_eta=3e-4 vs 3e-5):
 - At epc_eta=3e-4 (the ResNet-18 CIFAR-10 default), init is stable (lambda_max=153.5,
