@@ -255,6 +255,24 @@ Pooling nodes declare no skip slots, so they are not merge nodes and their incom
 
 The two pools report different `v`. `AvgPool` averages `n` cells, which multiplies variance by `1/n` for uncorrelated cells, so it reports `v = 1/n` and muPC amplifies its in-edge by `sqrt(n)`. In `examples/resnet18_cifar10_demo.py` the global pool collapses a 4×4 map, so its incoming edge is scaled by 4.0. `MaxPool` reports `v = 1`: the variance of a max depends on the input distribution (at a 2×2 window the ratio is 0.49 for Gaussian inputs but 1.32 for the ReLU outputs a max pool actually receives), so no single constant is correct. Details and the measured table: [Initialization and Scaling](05_initialization_and_scaling.md#variance-factor). Constructor tables: [Nodes API](10_api_nodes.md).
 
+### Upsampling (Upsample)
+
+`Upsample` is the spatial decoder counterpart to `MaxPool` and `AvgPool`: a weightless node that resizes `(batch, spatial..., channels)` feature maps upward using `"nearest"` or `"bilinear"` interpolation, typically paired with a following `ConvNode` to refine features at the new resolution:
+
+```python
+from fabricpc.nodes import ConvNode, Upsample
+
+up1 = Upsample(shape=(16, 16, 64), name="up1", scale_factor=(2, 2), method="bilinear")
+dec1 = ConvNode(shape=(16, 16, 32), kernel_size=(3, 3), name="dec1")
+
+edges = [
+    Edge(source=latent_map, target=up1.slot("in")),
+    Edge(source=up1, target=dec1.slot("in")),
+]
+```
+
+Like pooling, `Upsample` reports `v = 1.0` (`get_variance_factor`) and has no learnable weights. Constructor table: [Nodes API](10_api_nodes.md#upsample).
+
 ### TransformerBlock
 
 A multi-head self-attention block with feedforward MLP.

@@ -33,6 +33,7 @@ from fabricpc.nodes.skip_connection import SkipConnection
 from fabricpc.nodes.linear_residual import LinearResidual
 from fabricpc.nodes.convolutional import ConvNode
 from fabricpc.nodes.pooling import MaxPool, AvgPool
+from fabricpc.nodes.upsample import Upsample
 
 __all__ = [
     # Base classes and mixins
@@ -49,6 +50,7 @@ __all__ = [
     "ConvNode",
     "MaxPool",
     "AvgPool",
+    "Upsample",
     "EmbeddingNode",
     "MhaResidualNode",
     "LnMlp1Node",

@@ -1,3 +1,5 @@
+from typing import Optional
+
 import numpy as np
 from fabricpc.utils.data.data_utils import one_hot, split_np_seed
 
@@ -655,3 +657,150 @@ class NoisyTestLoader:
 
     def __len__(self):
         return len(self.base_loader)
+
+
+class ImageNetteLoader:
+    """ImageNette loader (10 ImageNet classes, resized to fixed RGB resolution).
+
+    Loads ``imagenette/<variant>`` from TensorFlow Datasets, resizes variable-
+    size images to ``(image_size, image_size, 3)`` before batching, and yields
+    either ``(images, one_hot_labels)`` when ``task="classification"`` or
+    ``(images, images)`` when ``task="generative"``.
+
+    Note:
+        TFDS exposes ``"train"`` and ``"validation"`` splits for ImageNette.
+        Passing ``split="test"`` (or ``"test[...]"``) maps automatically to
+        ``"validation"`` for consistency with the other image loaders.
+
+    Args:
+        split: Dataset split (``"train"``, ``"validation"``, ``"test"``, or
+            TFDS slice syntax such as ``"train[:80%]"``).
+        batch_size: Number of samples per batch.
+        image_size: Target spatial height and width (square resize, default 64).
+        task: ``"classification"`` (default) yields ``(images, one_hot_labels)``;
+            ``"generative"`` yields ``(images, images)`` for autoencoding /
+            generative reconstruction.
+        shuffle: Whether to shuffle samples each epoch.
+        seed: Random seed for reproducible shuffling.
+        tensor_format: ``"NHWC"`` (default) or ``"flat"``.
+        normalize_mean: Mean subtracted after scaling pixels to ``[0, 1]``.
+        normalize_std: Std divisor after subtracting ``normalize_mean``.
+        variant: TFDS ImageNette config (default ``"160px-v2"``).
+    """
+
+    _NUM_CLASSES = 10
+    _VALID_TASKS = ("classification", "generative")
+    _VALID_FORMATS = ("NHWC", "flat")
+
+    def __init__(
+        self,
+        split: str,
+        batch_size: int,
+        image_size: int = 64,
+        task: str = "classification",
+        shuffle: bool = True,
+        seed: Optional[int] = None,
+        tensor_format: str = "NHWC",
+        normalize_mean=0.0,
+        normalize_std=1.0,
+        variant: str = "160px-v2",
+    ):
+        if not isinstance(split, str) or not split.strip():
+            raise ValueError(
+                f"ImageNetteLoader split must be a non-empty string, got {split!r}."
+            )
+        if task not in self._VALID_TASKS:
+            raise ValueError(
+                f"ImageNetteLoader task must be one of {self._VALID_TASKS}, got {task!r}."
+            )
+        if tensor_format not in self._VALID_FORMATS:
+            raise ValueError(
+                f"ImageNetteLoader tensor_format must be one of {self._VALID_FORMATS}, "
+                f"got {tensor_format!r}."
+            )
+        if image_size <= 0:
+            raise ValueError(
+                f"ImageNetteLoader image_size must be positive, got {image_size}."
+            )
+        if batch_size <= 0:
+            raise ValueError(
+                f"ImageNetteLoader batch_size must be positive, got {batch_size}."
+            )
+
+        import tensorflow as tf
+        import tensorflow_datasets as tfds
+
+        tf.config.set_visible_devices([], "GPU")
+
+        tfds_split = self._normalize_split(split)
+        dataset_name = f"imagenette/{variant}"
+
+        self.split = split
+        self.tfds_split = tfds_split
+        self.batch_size = batch_size
+        self.image_size = image_size
+        self.task = task
+        self.shuffle = shuffle
+        self.seed = seed
+        self.tensor_format = tensor_format
+        self.normalize_mean = np.asarray(normalize_mean, dtype=np.float32)
+        self.normalize_std = np.asarray(normalize_std, dtype=np.float32)
+        self.variant = variant
+
+        file_seed, buffer_seed = split_np_seed(seed, n=2)
+        read_config = tfds.ReadConfig(
+            shuffle_seed=file_seed,
+            interleave_cycle_length=1,
+        )
+
+        ds, info = tfds.load(
+            dataset_name,
+            split=tfds_split,
+            with_info=True,
+            as_supervised=True,
+            read_config=read_config,
+            shuffle_files=shuffle and seed is not None,
+        )
+        self.class_names = tuple(info.features["label"].names)
+        self.num_examples = info.splits[tfds_split].num_examples
+        self._num_batches = (self.num_examples + batch_size - 1) // batch_size
+
+        target_hw = (image_size, image_size)
+
+        def _preprocess(image, label):
+            image = tf.image.resize(image, target_hw, method="bilinear")
+            image = tf.cast(image, tf.float32) / 255.0
+            return image, label
+
+        ds = ds.map(_preprocess, num_parallel_calls=tf.data.AUTOTUNE)
+        if shuffle:
+            shuffle_buffer = min(self.num_examples, 2048)
+            ds = ds.shuffle(buffer_size=shuffle_buffer, seed=buffer_seed)
+        ds = ds.batch(batch_size, drop_remainder=False)
+        ds = ds.prefetch(tf.data.AUTOTUNE)
+        self.ds = ds
+
+    @staticmethod
+    def _normalize_split(split: str) -> str:
+        """Map 'test' (or 'test[...]') to TFDS's 'validation' split."""
+        if split == "test":
+            return "validation"
+        if split.startswith("test["):
+            return "validation" + split[len("test") :]
+        return split
+
+    def __iter__(self):
+        for images, labels in self.ds:
+            images = images.numpy().astype(np.float32)
+            images = (images - self.normalize_mean) / self.normalize_std
+
+            if self.tensor_format == "flat":
+                images = images.reshape(images.shape[0], -1)
+
+            if self.task == "generative":
+                yield images, images
+            else:
+                yield images, one_hot(labels.numpy(), num_classes=self._NUM_CLASSES)
+
+    def __len__(self):
+        return self._num_batches
