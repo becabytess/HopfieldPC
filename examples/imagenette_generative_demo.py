@@ -35,7 +35,7 @@ Experimental protocol:
 2. Logs held-out validation MSE, PSNR (dB), and target energy every
    ``--eval_every`` epochs.
 3. Supports ``--n_trials N`` paired multi-seed runs (reporting mean +/- SE and
-   paired t-tests against ``backprop`` when available).
+   paired t-tests against ``backprop`` and the baseline PC solver when available).
 4. Encodes held-out validation pairs into the learned bottleneck and linearly
    interpolates between them through the decoder, saving reconstruction
    comparison grids and latent-interpolation grids as PNG files.
@@ -655,14 +655,18 @@ def seed_hopfield_prototypes(
     rng_key: jax.Array,
 ) -> jax.Array:
     """Encode initial training images to seed Hopfield bottleneck prototypes."""
-    collected: List[np.ndarray] = []
+    seed_imgs_list: List[np.ndarray] = []
     total = 0
     for bx, _ in train_loader:
-        collected.append(bx)
+        seed_imgs_list.append(bx)
         total += bx.shape[0]
         if total >= args.hopfield_prototypes:
             break
-    seed_imgs = np.concatenate(collected, axis=0)
+    if not seed_imgs_list:
+        raise ValueError(
+            f"Training split {args.train_split!r} yielded no images for prototype seeding."
+        )
+    seed_imgs = np.concatenate(seed_imgs_list, axis=0)
     if seed_imgs.shape[0] < args.hopfield_prototypes:
         reps = math.ceil(args.hopfield_prototypes / seed_imgs.shape[0])
         seed_imgs = np.tile(seed_imgs, (reps, 1, 1, 1))
@@ -984,7 +988,9 @@ def main():
         args.train_split = "train[:32]"
         args.val_split = "validation[:16]"
 
-    solvers = [s.strip().lower() for s in args.solvers.split(",") if s.strip()]
+    solvers = list(
+        dict.fromkeys(s.strip().lower() for s in args.solvers.split(",") if s.strip())
+    )
     if not solvers:
         raise ValueError(f"--solvers must select at least one of {ALL_SOLVERS}.")
     for s in solvers:
@@ -1051,7 +1057,10 @@ def main():
         normalize_mean=0.5,
         normalize_std=0.5,
     )
-    sample_val_x, _ = next(iter(val_loader))
+    first_val_batch = next(iter(val_loader), None)
+    if first_val_batch is None:
+        raise ValueError(f"Validation split {args.val_split!r} yielded no batches.")
+    sample_val_x, _ = first_val_batch
     n_vis = min(8, sample_val_x.shape[0])
     vis_orig_01 = np.clip(0.5 * sample_val_x[:n_vis] + 0.5, 0.0, 1.0)
 

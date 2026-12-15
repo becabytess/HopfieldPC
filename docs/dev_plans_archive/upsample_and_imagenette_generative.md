@@ -11,7 +11,7 @@ FabricPC provides spatial downsampling and feature-extraction primitives (`ConvN
 1. Add `Upsample` (`fabricpc/nodes/upsample.py`, exported from `fabricpc/nodes/__init__.py`) — a weightless 1D/2D/3D spatial upsampling node implementing the `NodeBase` `predict()` contract (`fabricpc/nodes/base.py:331-392`), supporting `"nearest"` and `"bilinear"` interpolation.
 2. Add `ImageNetteLoader` (`fabricpc/utils/data/dataloader.py`, exported from `fabricpc/utils/data/__init__.py`) — resizing ImageNette photos to a fixed `(image_size, image_size, 3)` tensor and supporting both `"generative"` (`(images, images)`) and `"classification"` (`(images, one_hot_labels)`) tasks.
 3. Add `examples/imagenette_generative_demo.py` — a convolutional encoder-decoder on `64x64` ImageNette comparing `sPC`, `ePC`, and `backprop` alongside bottleneck HopfieldPC modules (`ema`, `kalman`, `momentum`, `hybrid` via `HopfieldLinear`, and `jku` via `JKUHopfieldLinear`) on the shared `GraphStructure`, reporting reconstruction MSE/PSNR, `RegimeProbe` regime diagnostics, and latent-interpolation grids (`interpolations_<solver>.png`), with `--merge` support for multi-session runs.
-4. Update `docs/user_guides/04_building_models.md`, `docs/user_guides/10_api_nodes.md`, and `docs/user_guides/14_api_data.md` so documentation snippet and default-signature contract tests (`tests/test_doc_snippets.py`, `tests/test_doc_defaults.py`) stay accurate.
+4. Update `docs/user_guides/04_building_models.md`, `docs/user_guides/05_initialization_and_scaling.md`, `docs/user_guides/10_api_nodes.md`, and `docs/user_guides/14_api_data.md` so documentation snippet and default-signature contract tests (`tests/test_doc_snippets.py`, `tests/test_doc_defaults.py`) stay accurate.
 
 ---
 
@@ -51,14 +51,15 @@ Unlike MNIST/CIFAR (`_TfdsImageLoader` in `fabricpc/utils/data/dataloader.py:20-
 | File | Change | Reason |
 |---|---|---|
 | `fabricpc/nodes/upsample.py` | **New** | Implement `Upsample(NodeBase)` for 1D/2D/3D `"nearest"` and `"bilinear"` spatial upsampling. |
-| `fabricpc/nodes/__init__.py` | Edit (`lines 33, 49`) | Export `Upsample` in `__all__`. |
+| `fabricpc/nodes/__init__.py` | Edit (`lines 36, 53`) | Export `Upsample` in `__all__` alongside `HopfieldLinear` and `JKUHopfieldLinear`. |
 | `fabricpc/utils/data/dataloader.py` | Edit (append class) | Implement `ImageNetteLoader` with TFDS resize pipeline and `task` (`"classification"` / `"generative"`). |
-| `fabricpc/utils/data/__init__.py` | Edit (`lines 11, 24`) | Export `ImageNetteLoader` in `__all__`. |
+| `fabricpc/utils/data/__init__.py` | Edit (`lines 12, 26`) | Export `ImageNetteLoader` in `__all__`. |
 | `tests/test_upsample.py` | **New** | Validate shapes, rank errors, channel preservation, `nearest`/`bilinear` numerics, `NodeBase` contract, `sPC`/`ePC`/`backprop` gradients, and `muPC` scaling. |
-| `tests/test_imagenette_loader.py` | **New** | Unit tests for `ImageNetteLoader` pipeline/formatting/task modes (mocked TFDS builder for offline CI + optional live test). |
+| `tests/test_imagenette_loader.py` | **New** | Unit tests for `ImageNetteLoader` pipeline/formatting/task modes (mocked TFDS builder for offline CI). |
 | `docs/user_guides/04_building_models.md` | Edit | Document `Upsample` alongside `MaxPool` / `AvgPool`. |
+| `docs/user_guides/05_initialization_and_scaling.md` | Edit | Add `Upsample` (`v = 1`) to the `muPC` variance-factor table. |
 | `docs/user_guides/10_api_nodes.md` | Edit | Add `Upsample` API section and parameter table (verified by `tests/test_doc_defaults.py`). |
 | `docs/user_guides/14_api_data.md` | Edit | Add `ImageNetteLoader` summary row, example, and parameter table. |
-| `examples/imagenette_generative_demo.py` | **New** | Convolutional PC autoencoder + latent-interpolation demo comparing `sPC`, `ePC`, and `backprop` on ImageNette. |
+| `examples/imagenette_generative_demo.py` | **New** | Convolutional PC autoencoder + latent-interpolation demo comparing `backprop`, `ePC`, `sPC`, and HopfieldPC (`ema`, `kalman`, `momentum`, `hybrid`, `jku`) on ImageNette. |
 
 Existing `NodeBase` contract tests (`tests/test_node_contract.py`), doc snippet tests (`tests/test_doc_snippets.py`), and doc default tests (`tests/test_doc_defaults.py`) will automatically audit the new exports and documentation.
